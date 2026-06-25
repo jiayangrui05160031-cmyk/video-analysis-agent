@@ -1,0 +1,9 @@
+# video-analysis-agent 批量 URL 示例
+# 格式: 每行一个 URL, # 开头是注释
+# 输出到 data/batch/{platform}_{videoid}.{format}
+
+# YouTube
+https://www.youtube.com/watch?v=dQw4w9WgXcQ
+
+# B 站
+https://www.bilibili.com/video/BV1GJ411x7h7

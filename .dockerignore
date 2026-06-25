@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+.git/
+data/cache/
+data/downloads/
+data/*.md
+*.vtt
+*.srt
+.env
+tests/
+README.md
+.DS_Store
+*.mp4
+*.mp3
+*.wav

@@ -1,0 +1,17 @@
+services:
+  video-agent:
+    build: .
+    container_name: video-analysis-agent
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./.env:/app/.env:ro  # 可选: LLM API key
+    environment:
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    # 资源限制 (可选)
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 2G

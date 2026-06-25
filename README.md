@@ -157,6 +157,36 @@ python tests/test_smoke.py
 python tests/test_integration.py
 ```
 
+## Docker 一键启动
+
+```bash
+# 构建 + 启动 (后台)
+docker-compose up -d
+
+# 查看日志
+docker-compose logs -f
+
+# 浏览器访问
+open http://localhost:8000
+
+# 停止
+docker-compose down
+```
+
+数据卷挂载 `./data` 到容器, 报告自动持久化。`.env` 可选挂载填 LLM API key。
+
+## 批量分析 (从 URL 文件)
+
+```bash
+cp examples/batch.txt.example my_urls.txt
+# 编辑 my_urls.txt 填 URL
+video-agent batch my_urls.txt -o data/batch --asr auto
+```
+
+输出: `data/batch/{platform}_{videoid}.{md|srt|vtt|json}`
+
+支持 --continue-on-error / --stop-on-error, 默认遇错继续。
+
 ## ASR 提供方 (自动转录)
 
 当视频无字幕时,自动下载音频转录。支持 3 种 ASR:

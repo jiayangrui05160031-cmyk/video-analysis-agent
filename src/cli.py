@@ -1,5 +1,7 @@
+"""video-analysis-agent CLI - click 命令入口"""
 from __future__ import annotations
 import sys
+import re
 from pathlib import Path
 import click
 from rich.console import Console
@@ -19,7 +21,7 @@ def main():
 @main.command()
 @click.argument("url")
 @click.option("--no-transcribe", is_flag=True, help="禁用音频转录 fallback")
-@click.option("--output", "-o", default=None, help="保存 markdown 到文件")
+@click.option("--output", "-o", default=None, help="保存到文件")
 @click.option("--raw", is_flag=True, help="只输出原始转录, 不调用 LLM")
 @click.option("--format", "-f", default="md", type=click.Choice(["md", "srt", "vtt", "json", "raw"]), help="输出格式")
 @click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR 提供方")
@@ -44,40 +46,34 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
     if result.extraction.error and result.extraction.has_transcript:
         console.print(f"[yellow]警告: {result.extraction.error}[/]")
 
-    console.print(f"[green]✓ 转录来源: {result.extraction.transcript_source}[/]")
-    console.print(f"[green]✓ 段落数: {len(result.extraction.segments)}[/]")
+    console.print(f"[green]OK 转录来源: {result.extraction.transcript_source}[/]")
+    console.print(f"[green]OK 段落数: {len(result.extraction.segments)}[/]")
 
-    # --raw 强制 raw, --format 也可指定
     fmt = "raw" if raw else format
-
     if fmt == "raw":
-        text = result.extraction.raw_transcript
-        content = text
+        content_out = result.extraction.raw_transcript
     elif fmt == "srt":
-        content = result.extraction.to_srt()
+        content_out = result.extraction.to_srt()
     elif fmt == "vtt":
-        content = result.extraction.to_vtt()
+        content_out = result.extraction.to_vtt()
     elif fmt == "json":
         import json as _json
-        content = _json.dumps({
+        content_out = _json.dumps({
             "meta": result.extraction.meta.__dict__,
             "segments": [{"text": s.text, "start": s.start, "duration": s.duration} for s in result.extraction.segments],
             "source": result.extraction.transcript_source,
             "language": result.extraction.language,
         }, ensure_ascii=False, indent=2)
     elif fmt == "md" and result.analysis:
-        content = result.analysis.to_markdown()
+        content_out = result.analysis.to_markdown()
     else:
-        content = result.extraction.raw_transcript
+        content_out = result.extraction.raw_transcript
 
     if output:
-        Path(output).write_text(content, encoding="utf-8")
-        console.print(f"[green]✓ 已保存 ({fmt}): {output}[/]", markup=False, highlight=False)
+        Path(output).write_text(content_out, encoding="utf-8")
+        console.print(f"[green]OK 已保存 ({fmt}): {output}[/]", markup=False, highlight=False)
     else:
-        console.print(content[:5000] + ("\n..." if len(content) > 5000 else ""))
-    return
-
-    # fmt=md 已在上方处理, 不应到这里
+        console.print(content_out[:5000] + ("..." if len(content_out) > 5000 else ""))
 
 
 @main.command()
@@ -90,7 +86,7 @@ def platforms(url: str):
 
 
 def _probe(name: str, cmd: list[str], timeout: int = 10) -> tuple[str, str]:
-    """真实跑命令探测 (从 Agent-Reach probe_command 学). 返回 (status, message)"""
+    """真实跑命令探测 (从 Agent-Reach probe_command 学)"""
     import shutil
     import subprocess as _sp
     path = shutil.which(cmd[0])
@@ -109,63 +105,37 @@ def _probe(name: str, cmd: list[str], timeout: int = 10) -> tuple[str, str]:
 
 @main.command()
 def doctor():
-    """环境诊断: 真实跑命令探测 (Agent-Reach probe 风格)"""
+    """环境诊断: 真实跑命令探测"""
     from src.llm.client import load_llm_config
-
     console.print("[bold]环境诊断[/] (probe_command 风格)\n")
-
-    # 真实跑命令
-    probes = [
-        ("ffmpeg", ["ffmpeg", "-version"]),
-        ("ffprobe", ["ffprobe", "-version"]),
-        ("yt-dlp", ["yt-dlp", "--version"]),
-    ]
+    probes = [("ffmpeg", ["ffmpeg", "-version"]), ("ffprobe", ["ffprobe", "-version"]), ("yt-dlp", ["yt-dlp", "--version"])]
     for name, cmd in probes:
         status, msg = _probe(name, cmd)
-        icon = {"ok": "[green]✓[/]", "missing": "[red]✗ missing[/]",
-                "broken": "[red]✗ broken[/]", "timeout": "[yellow]⚠ timeout[/]",
-                "error": "[red]✗ error[/]"}.get(status, "[red]?[/]")
+        icon = {"ok": "[green]OK[/]", "missing": "[red]missing[/]", "broken": "[red]broken[/]",
+                "timeout": "[yellow]timeout[/]", "error": "[red]error[/]"}.get(status, "?")
         console.print(f"{icon} {name}: {msg}")
-
     cfg = load_llm_config()
     cfg_status = "已配置" if cfg.api_key != "mock" else "[yellow]未配置 (走 mock)[/]"
     console.print(f"  LLM provider: {cfg.provider} ({cfg_status})")
     if cfg.api_key != "mock":
         console.print(f"    base_url: {cfg.base_url}")
         console.print(f"    model: {cfg.model}")
-
-    # faster-whisper 检查
     try:
         from faster_whisper import WhisperModel  # noqa
-        console.print("[green]✓[/] faster-whisper: 已安装")
+        console.print("[green]OK[/] faster-whisper: 已安装")
     except ImportError:
-        console.print("[red]✗[/] faster-whisper: 未安装 (本地转录不可用, 可改 OpenAI Whisper API)")
-
-    # 网络探测 (YouTube/B站 可达性)
+        console.print("[red]missing[/] faster-whisper: 未安装")
     import httpx
     try:
         r = httpx.get("https://www.youtube.com", timeout=5, follow_redirects=True)
-        console.print(f"[green]✓[/] YouTube 可达: {r.status_code}")
+        console.print(f"[green]OK[/] YouTube 可达: {r.status_code}")
     except Exception as e:
-        console.print(f"[red]✗[/] YouTube 不可达: {type(e).__name__}")
+        console.print(f"[red]missing[/] YouTube 不可达: {type(e).__name__}")
     try:
-        r = httpx.get("https://api.bilibili.com/x/web-interface/view?bvid=BV1GJ411x7h7",
-                      timeout=5, headers={"User-Agent": "Mozilla/5.0"})
-        console.print(f"[green]✓[/] B站 API 可达: {r.status_code}")
+        r = httpx.get("https://api.bilibili.com/x/web-interface/view?bvid=BV1GJ411x7h7", timeout=5, headers={"User-Agent": "Mozilla/5.0"})
+        console.print(f"[green]OK[/] B站 API 可达: {r.status_code}")
     except Exception as e:
-        console.print(f"[red]✗[/] B站 API 不可达: {type(e).__name__}")
-
-
-import time
-import signal
-import sys
-from pathlib import Path
-import click
-from rich.console import Console
-from rich.table import Table
-from src.agent.orchestrator import VideoAnalysisAgent
-
-console = Console()
+        console.print(f"[red]missing[/] B站 API 不可达: {type(e).__name__}")
 
 
 @main.command()
@@ -173,12 +143,9 @@ console = Console()
 @click.option("--interval", "-n", default=300, help="轮询间隔秒数")
 @click.option("--once", is_flag=True, help="只跑一轮就退出")
 def watch(feed: str, interval: int, once: bool):
-    """订阅 feed 文件, 定期重新分析 URL, 转录变化时输出告警.
-
-    feed 文件格式 (每行一个):
-        https://www.bilibili.com/video/BVxxx | 我的关注视频
-        https://youtu.be/xxx
-    """
+    """订阅 feed 文件, 定期重新分析 URL, 转录变化时输出告警"""
+    import time, signal
+    from rich.table import Table
     feed_path = Path(feed)
     agent = VideoAnalysisAgent(enable_transcribe=False)
     stop = {"flag": False}
@@ -187,22 +154,17 @@ def watch(feed: str, interval: int, once: bool):
         console.print("\n[yellow]退出 watch[/]")
         stop["flag"] = True
     signal.signal(signal.SIGINT, _stop)
-
     last_seen: dict[str, int] = {}
 
     def _scan_once() -> int:
         if not feed_path.exists():
             console.print(f"[red]feed 文件不存在: {feed_path}[/]")
             return 0
-        lines = [l.strip() for l in feed_path.read_text(encoding="utf-8").splitlines()
-                 if l.strip() and not l.startswith("#")]
+        lines = [l.strip() for l in feed_path.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
         console.print(f"[dim]扫描 {len(lines)} 个订阅, {time.strftime('%H:%M:%S')}[/]")
         changed = 0
         table = Table(show_header=True, header_style="bold")
-        table.add_column("URL")
-        table.add_column("标题")
-        table.add_column("段落数")
-        table.add_column("状态")
+        table.add_column("URL"); table.add_column("标题"); table.add_column("段落数"); table.add_column("状态")
         for line in lines:
             parts = [p.strip() for p in line.split("|", 1)]
             url = parts[0]
@@ -210,18 +172,18 @@ def watch(feed: str, interval: int, once: bool):
                 r = agent.analyze(url, summarize=False)
                 n = len(r.extraction.segments)
                 title = r.extraction.meta.title or r.extraction.meta.video_id
-                status = "[green]✓[/]" if r.extraction.has_transcript else f"[red]✗ {r.extraction.error}[/]"
+                status = "[green]OK[/]" if r.extraction.has_transcript else f"[red]{r.extraction.error}[/]"
                 prev = last_seen.get(url)
                 if prev is not None and prev != n:
-                    status = f"[yellow]⚡ 变化 {prev}→{n}[/]"
+                    status = f"[yellow]变化 {prev}->{n}[/]"
                     changed += 1
                 last_seen[url] = n
                 table.add_row(url[:50], title[:30], str(n), status)
             except Exception as e:
-                table.add_row(url[:50], "?", "?", f"[red]✗ {e}[/]")
+                table.add_row(url[:50], "?", "?", f"[red]{e}[/]")
         console.print(table)
         if changed:
-            console.print(f"[bold yellow]⚡ {changed} 个视频有变化[/]")
+            console.print(f"[bold yellow]{changed} 个视频有变化[/]")
         return changed
 
     changed = _scan_once()
@@ -235,6 +197,65 @@ def watch(feed: str, interval: int, once: bool):
             _scan_once()
         except Exception as e:
             console.print(f"[red]scan error: {e}[/]")
+
+
+@main.command()
+@click.argument("batch_file", type=click.Path(exists=True))
+@click.option("--format", "-f", default="md", type=click.Choice(["md", "srt", "vtt", "json", "raw"]), help="输出格式")
+@click.option("--output-dir", "-o", default="data/batch", help="输出目录")
+@click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR")
+@click.option("--continue-on-error/--stop-on-error", default=True, help="遇错继续 or 终止")
+def batch(batch_file: str, format: str, output_dir: str, asr: str, continue_on_error: bool):
+    """从文件批量分析 URL (每行一个 URL, # 开头是注释)"""
+    import json as _json
+    file_path = Path(batch_file)
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines = [l.strip() for l in file_path.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
+    console.print(Panel.fit(f"[bold cyan]批量分析 {len(lines)} 个 URL[/]", title="batch"))
+    agent = VideoAnalysisAgent(enable_transcribe=(asr != "mock"), asr=asr)
+    results = []
+
+    def _process(url: str) -> tuple[str, str]:
+        try:
+            r = agent.analyze(url, summarize=(format == "md"))
+            if not r.extraction.meta:
+                return (url, f"FAILED: {r.error}")
+            if format == "md" and r.analysis:
+                content = r.analysis.to_markdown()
+            elif format == "srt":
+                content = r.extraction.to_srt()
+            elif format == "vtt":
+                content = r.extraction.to_vtt()
+            elif format == "json":
+                content = _json.dumps({
+                    "meta": r.extraction.meta.__dict__,
+                    "segments": [{"text": s.text, "start": s.start} for s in r.extraction.segments],
+                    "analysis": r.analysis.model_dump() if r.analysis else None,
+                }, ensure_ascii=False, indent=2)
+            else:
+                content = r.extraction.raw_transcript
+            safe_id = re.sub(r'[\\/:*?"<>|]', "_", r.extraction.meta.video_id)[:60]
+            out_file = out_dir / f"{r.extraction.meta.platform}_{safe_id}.{format}"
+            out_file.write_text(content, encoding="utf-8")
+            return (url, f"OK [{len(r.extraction.segments)} 段] -> {out_file.name}")
+        except Exception as e:
+            return (url, f"ERROR: {type(e).__name__}: {e}")
+
+    for i, url in enumerate(lines, 1):
+        console.print(f"[dim][{i}/{len(lines)}][/] {url}")
+        status, msg = _process(url)
+        results.append((url, msg))
+        icon = "[green]OK[/]" if msg.startswith("OK") else "[red]FAIL[/]"
+        console.print(f"  {icon} {msg}")
+        if not msg.startswith("OK") and not msg.startswith("FAILED") and not continue_on_error:
+            break
+
+    ok = sum(1 for _, m in results if m.startswith("OK"))
+    fail = len(results) - ok
+    console.print(f"\n[bold]汇总[/]: {ok} 成功 / {fail} 失败 / 总 {len(lines)}")
+    console.print(f"[dim]输出目录: {out_dir}[/]")
+
 
 if __name__ == "__main__":
     main()
