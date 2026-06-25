@@ -48,7 +48,7 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool):
         text = result.extraction.raw_transcript
         if output:
             Path(output).write_text(text, encoding="utf-8")
-            console.print(f"[green]已保存原始转录: {output}[/]")
+            console.print(f"[green]已保存原始转录: {output}[/]", markup=False, highlight=False)
         else:
             console.print(text[:3000] + ("\n..." if len(text) > 3000 else ""))
         return
@@ -56,7 +56,7 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool):
     md = result.analysis.to_markdown()
     if output:
         Path(output).write_text(md, encoding="utf-8")
-        console.print(f"[green]✓ 已保存: {output}[/]")
+        console.print(f"[green]✓ 已保存: {output}[/]", markup=False, highlight=False)
     else:
         console.print(Markdown(md))
 
@@ -98,6 +98,86 @@ def doctor():
     except ImportError:
         console.print("[red]✗[/] faster-whisper: 未安装 (转录功能不可用)")
 
+
+import time
+import signal
+import sys
+from pathlib import Path
+import click
+from rich.console import Console
+from rich.table import Table
+from src.agent.orchestrator import VideoAnalysisAgent
+
+console = Console()
+
+
+@main.command()
+@click.argument("feed", type=click.Path(exists=True))
+@click.option("--interval", "-n", default=300, help="轮询间隔秒数")
+@click.option("--once", is_flag=True, help="只跑一轮就退出")
+def watch(feed: str, interval: int, once: bool):
+    """订阅 feed 文件, 定期重新分析 URL, 转录变化时输出告警.
+
+    feed 文件格式 (每行一个):
+        https://www.bilibili.com/video/BVxxx | 我的关注视频
+        https://youtu.be/xxx
+    """
+    feed_path = Path(feed)
+    agent = VideoAnalysisAgent(enable_transcribe=False)
+    stop = {"flag": False}
+
+    def _stop(sig, frame):
+        console.print("\n[yellow]退出 watch[/]")
+        stop["flag"] = True
+    signal.signal(signal.SIGINT, _stop)
+
+    last_seen: dict[str, int] = {}
+
+    def _scan_once() -> int:
+        if not feed_path.exists():
+            console.print(f"[red]feed 文件不存在: {feed_path}[/]")
+            return 0
+        lines = [l.strip() for l in feed_path.read_text(encoding="utf-8").splitlines()
+                 if l.strip() and not l.startswith("#")]
+        console.print(f"[dim]扫描 {len(lines)} 个订阅, {time.strftime('%H:%M:%S')}[/]")
+        changed = 0
+        table = Table(show_header=True, header_style="bold")
+        table.add_column("URL")
+        table.add_column("标题")
+        table.add_column("段落数")
+        table.add_column("状态")
+        for line in lines:
+            parts = [p.strip() for p in line.split("|", 1)]
+            url = parts[0]
+            try:
+                r = agent.analyze(url, summarize=False)
+                n = len(r.extraction.segments)
+                title = r.extraction.meta.title or r.extraction.meta.video_id
+                status = "[green]✓[/]" if r.extraction.has_transcript else f"[red]✗ {r.extraction.error}[/]"
+                prev = last_seen.get(url)
+                if prev is not None and prev != n:
+                    status = f"[yellow]⚡ 变化 {prev}→{n}[/]"
+                    changed += 1
+                last_seen[url] = n
+                table.add_row(url[:50], title[:30], str(n), status)
+            except Exception as e:
+                table.add_row(url[:50], "?", "?", f"[red]✗ {e}[/]")
+        console.print(table)
+        if changed:
+            console.print(f"[bold yellow]⚡ {changed} 个视频有变化[/]")
+        return changed
+
+    changed = _scan_once()
+    if once:
+        sys.exit(0 if changed == 0 else 2)
+    while not stop["flag"]:
+        try:
+            time.sleep(interval)
+            if stop["flag"]:
+                break
+            _scan_once()
+        except Exception as e:
+            console.print(f"[red]scan error: {e}[/]")
 
 if __name__ == "__main__":
     main()

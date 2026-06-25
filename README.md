@@ -189,3 +189,28 @@ YouTube extractor 实现三级 fallback:
 1. `youtube-transcript-api` (快, 优先中文/英文)
 2. `yt-dlp` 字幕 (反风控强, 兜底)
 3. `faster-whisper` 音频转录 (最稳, 最慢)
+
+
+### Watch 模式 (订阅 + 轮询)
+
+```bash
+# 创建 feed 文件
+cp examples/feed.txt.example my_feed.txt
+
+# 一次性扫描
+video-agent watch my_feed.txt --once
+
+# 每 5 分钟轮询一次, 转录变化时输出 ⚡
+video-agent watch my_feed.txt --interval 300
+```
+
+feed 文件格式:
+```
+# 行首 # 是注释
+https://www.youtube.com/watch?v=xxx | Rick Astley 新视频
+https://www.bilibili.com/video/BVxxx | 关注的UP主
+```
+
+### Python 示例
+
+直接跑 `uv run python example.py` 看 6 个场景的端到端演示 (基础/B站/追问/批量/保存/本地文件)。

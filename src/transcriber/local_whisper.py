@@ -28,6 +28,15 @@ class LocalWhisperTranscriber(BaseTranscriber):
         return self._model
 
     def transcribe(self, url: str, video_id: str) -> list[TranscriptSegment]:
+        # 本地路径 / file:// 直接走 ffmpeg 转 wav, 不走 yt-dlp
+        local_path = None
+        if url.startswith("file://"):
+            local_path = url[7:]
+        elif url.startswith("/") or (len(url) > 1 and url[1] == ":"):
+            local_path = url
+        if local_path and Path(local_path).exists():
+            return self._transcribe_file(local_path)
+
         tmp_dir = Path(tempfile.mkdtemp(prefix="video_agent_"))
         try:
             audio_path = tmp_dir / f"{video_id or 'audio'}.wav"
@@ -69,6 +78,26 @@ class LocalWhisperTranscriber(BaseTranscriber):
             except Exception:
                 pass
 
+
+
+    def _transcribe_file(self, file_path: str) -> list[TranscriptSegment]:
+        """直接转录本地文件 (mp4/mp3/wav/m4a 等)"""
+        import shutil
+        with tempfile.TemporaryDirectory(prefix="video_agent_") as td:
+            td_path = Path(td)
+            wav_out = td_path / (Path(file_path).stem + ".wav")
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", "16000", str(wav_out)],
+                capture_output=True, text=True, timeout=600,
+            )
+            if r.returncode != 0:
+                raise RuntimeError(f"ffmpeg 转 wav 失败: {(r.stderr or '')[:200]}")
+            model = self._load_model()
+            segments_iter, info = model.transcribe(
+                str(wav_out), beam_size=5, vad_filter=True, language="zh",
+            )
+            return [TranscriptSegment(text=seg.text.strip(), start=seg.start, duration=seg.end - seg.start)
+                    for seg in segments_iter]
 
 class MockTranscriber(BaseTranscriber):
     """测试/无环境时使用,直接返回固定文本让 pipeline 可跑通"""
