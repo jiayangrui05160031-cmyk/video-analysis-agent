@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>video-analysis-agent</title>
+<style>
+:root { --bg: #0d1117; --surface: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --success: #3fb950; --warn: #d29922; --error: #f85149; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", sans-serif; background: var(--bg); color: var(--text); }
+.container { max-width: 920px; margin: 0 auto; padding: 24px; }
+h1 { font-size: 24px; margin: 0 0 8px; }
+.subtitle { color: var(--muted); margin-bottom: 32px; }
+.input-row { display: flex; gap: 8px; margin-bottom: 16px; }
+input { flex: 1; padding: 10px 14px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font-size: 14px; }
+input:focus { outline: none; border-color: var(--accent); }
+button { padding: 10px 20px; background: var(--accent); color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 600; }
+button:hover { background: #4493f8; }
+button:disabled { background: var(--border); cursor: not-allowed; }
+.platforms { display: flex; gap: 8px; margin-bottom: 24px; flex-wrap: wrap; }
+.platform { padding: 4px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; font-size: 12px; color: var(--muted); }
+.result { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 24px; margin-top: 24px; }
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 20px; }
+.meta-item .label { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+.meta-item .value { font-weight: 600; margin-top: 2px; }
+.summary { background: rgba(88,166,255,0.1); border-left: 3px solid var(--accent); padding: 12px 16px; border-radius: 4px; margin: 16px 0; }
+.chapter { padding: 12px; border-left: 2px solid var(--border); margin: 12px 0; }
+.chapter .ts { color: var(--accent); font-weight: 600; font-family: monospace; }
+.chapter h4 { margin: 4px 0 8px; }
+.keypoint { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.keypoint:last-child { border-bottom: none; }
+.error { background: rgba(248,81,73,0.1); border-left: 3px solid var(--error); padding: 12px 16px; border-radius: 4px; color: var(--error); }
+.spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.footer { text-align: center; color: var(--muted); margin-top: 32px; font-size: 12px; }
+.footer a { color: var(--accent); text-decoration: none; }
+pre { background: var(--bg); padding: 12px; border-radius: 4px; overflow-x: auto; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>🎬 video-analysis-agent</h1>
+  <p class="subtitle">粘贴视频 URL，自动分析内容（支持 YouTube / B站 / 抖音）</p>
+  <div class="input-row">
+    <input id="url" type="text" placeholder="https://www.youtube.com/watch?v=..." autofocus>
+    <button id="btn" onclick="analyze()">分析</button>
+  </div>
+  <div class="platforms">
+    <span class="platform">YouTube</span>
+    <span class="platform">B站 (BV/av)</span>
+    <span class="platform">抖音 (需 cookie)</span>
+    <span class="platform">本地文件</span>
+  </div>
+  <div id="output"></div>
+  <div class="footer"><a href="/docs" target="_blank">API 文档</a></div>
+</div>
+<script>
+function fmtTs(sec) { sec = Math.floor(sec); if (sec >= 3600) return Math.floor(sec/3600) + ':' + String(Math.floor(sec%3600/60)).padStart(2,'0') + ':' + String(sec%60).padStart(2,'0'); return Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0'); }
+async function analyze() {
+  const url = document.getElementById('url').value.trim(); if (!url) return;
+  const btn = document.getElementById('btn'); const out = document.getElementById('output');
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 分析中...';
+  out.innerHTML = '<div class="result"><span class="spinner"></span> 正在提取转录并生成摘要...</div>';
+  try {
+    const r = await fetch('/analyze', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: url}) });
+    if (!r.ok) { const err = await r.json(); out.innerHTML = '<div class="result"><div class="error">' + (err.detail || r.statusText) + '</div></div>'; return; }
+    const d = await r.json();
+    if (d.error) { out.innerHTML = '<div class="result"><div class="error">' + d.error + '</div></div>'; return; }
+    renderResult(d);
+  } catch (e) { out.innerHTML = '<div class="result"><div class="error">' + e.message + '</div></div>'; }
+  finally { btn.disabled = false; btn.textContent = '分析'; }
+}
+function renderResult(d) {
+  const chapters = (d.chapters || []).map(c => '<div class="chapter"><div class="ts">[' + fmtTs(c.start_seconds) + ']</div><h4>' + c.title + '</h4><div>' + c.summary + '</div></div>').join('');
+  const keypoints = (d.key_points || []).map(k => '<div class="keypoint"><span class="ts">[' + fmtTs(k.timestamp) + ']</span> ' + k.text + ' ' + '⭐'.repeat(k.importance || 0) + '</div>').join('');
+  const topics = (d.topics || []).map(t => '#' + t).join(' ');
+  document.getElementById('output').innerHTML = '<div class="result"><h2>' + d.title + '</h2><div class="meta"><div class="meta-item"><div class="label">平台</div><div class="value">' + d.platform + '</div></div><div class="meta-item"><div class="label">作者</div><div class="value">' + (d.author || '-') + '</div></div><div class="meta-item"><div class="label">时长</div><div class="value">' + fmtTs(d.duration_seconds) + '</div></div><div class="meta-item"><div class="label">转录源</div><div class="value">' + d.transcript_source + '</div></div></div><div class="summary"><b>摘要</b><br>' + (d.overall_summary || '(无)') + '</div>' + (topics ? '<p><b>主题</b>: ' + topics + '</p>' : '') + (chapters ? '<h3>章节</h3>' + chapters : '') + (keypoints ? '<h3>关键要点</h3>' + keypoints : '') + '<details><summary>原始 Markdown</summary><pre>' + (d.markdown || '').replace(/</g, '&lt;') + '</pre></details></div>';
+}
+document.getElementById('url').addEventListener('keypress', e => { if (e.key === 'Enter') analyze(); });
+</script>
+</body>
+</html>

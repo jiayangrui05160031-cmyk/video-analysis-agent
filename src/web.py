@@ -1,4 +1,5 @@
 from __future__ import annotations
+from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -8,6 +9,14 @@ app = FastAPI(title="video-analysis-agent", version="0.1.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
 )
+
+_STATIC_DIR = Path(__file__).parent / "static"
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    from fastapi.responses import FileResponse
+    return FileResponse(_STATIC_DIR / "index.html")
 
 _agent: VideoAnalysisAgent | None = None
 
