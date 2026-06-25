@@ -49,7 +49,7 @@ class VideoAnalysisAgent:
                 return MockTranscriber()
         return None
 
-    def analyze(self, url: str, summarize: bool = True) -> PipelineResult:
+    def analyze(self, url: str, summarize: bool = True, keyframes: int = 0) -> PipelineResult:
         extractor = self.dispatcher.get_extractor(url)
         if not extractor:
             return PipelineResult(
@@ -62,10 +62,20 @@ class VideoAnalysisAgent:
                 extraction=extraction, analysis=None,
                 error=extraction.error or "no_transcript",
             )
+        # 关键帧 (可选, YouTube/B站 用 direct URL)
+        if keyframes > 0 and extraction.has_transcript:
+            try:
+                from src.extractors.keyframe import extract_keyframes_uniform
+                kfs = extract_keyframes_uniform(url, count=keyframes)
+                extraction.keyframes = [{"timestamp": k["timestamp"], "size": k["size"]} for k in kfs]
+            except Exception:
+                pass
         if not summarize:
             return PipelineResult(extraction=extraction, analysis=None, error=None)
         try:
             analysis = self.summarizer.summarize(extraction)
+            if extraction.keyframes:
+                analysis.keyframes = extraction.keyframes
         except Exception as e:
             return PipelineResult(extraction=extraction, analysis=None, error=f"LLM 失败: {e}")
         return PipelineResult(extraction=extraction, analysis=analysis, error=None)

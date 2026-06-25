@@ -23,7 +23,8 @@ def main():
 @click.option("--raw", is_flag=True, help="只输出原始转录, 不调用 LLM")
 @click.option("--format", "-f", default="md", type=click.Choice(["md", "srt", "vtt", "json", "raw"]), help="输出格式")
 @click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR 提供方")
-def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str):
+@click.option("--keyframes", "-k", default=0, help="关键帧数量 (0=不抽, 推荐 4-6)")
+def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str, keyframes: int):
     """分析一个视频链接"""
     console.print(Panel.fit(f"[bold cyan]video-analysis-agent[/]\n{url}", title="开始分析"))
     agent = VideoAnalysisAgent(enable_transcribe=not no_transcribe, asr=asr)
@@ -33,7 +34,7 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
     else:
         console.print(f"[yellow]未识别平台, 尝试通用流程[/]")
 
-    result = agent.analyze(url, summarize=not raw)
+    result = agent.analyze(url, summarize=not raw, keyframes=keyframes)
     if result.extraction.meta is None:
         console.print(f"[red]{result.error}[/]")
         sys.exit(1)

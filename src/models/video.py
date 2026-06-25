@@ -38,6 +38,7 @@ class ExtractionResult:
     language: str = "zh"
     transcript_source: str = ""
     error: Optional[str] = None
+    keyframes: list[dict] = field(default_factory=list)  # [{timestamp, data_uri, ...}]
 
     @property
     def has_transcript(self) -> bool:
@@ -104,6 +105,7 @@ class AnalysisResult(BaseModel):
     topics: list[str] = []
     sentiment: str = "neutral"
     transcript_source: str = ""
+    keyframes: list[dict] = []
     generated_at: datetime = Field(default_factory=datetime.now)
 
     @staticmethod
@@ -136,6 +138,13 @@ class AnalysisResult(BaseModel):
             lines.append("## 关键要点")
             for kp in sorted(self.key_points, key=lambda x: x.timestamp):
                 lines.append(f"- [{self._ts(kp.timestamp)}] {kp.text} {'⭐' * kp.importance}")
+            lines.append("")
+        if self.keyframes:
+            lines.append("## 关键画面")
+            # markdown 不直接支持 base64 内嵌, 这里只列时间戳 + 描述 (UI 可二次渲染)
+            for kf in self.keyframes[:8]:
+                ts = int(kf.get("timestamp", 0))
+                lines.append(f"- [{ts // 60:02d}:{ts % 60:02d}] 关键帧 ({kf.get('size', 0) // 1024}KB)")
             lines.append("")
         lines.append(f"_转录来源: {self.transcript_source} | 生成时间: {self.generated_at.strftime('%Y-%m-%d %H:%M')}_")
         return "\n".join(lines)
