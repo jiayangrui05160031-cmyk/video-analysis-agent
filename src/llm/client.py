@@ -54,7 +54,29 @@ class LLMClient:
             temperature=temperature,
             max_tokens=max_tokens,
         )
-        return r.choices[0].message.content or ""
+        content = r.choices[0].message.content or ""
+        return self._strip_thinking(content)
+
+    @staticmethod
+    def _strip_thinking(content: str) -> str:
+        """剥离 reasoning/thinking 块 (MiniMax-M3 / DeepSeek-R1 等会输出 思考过程)
+
+        处理:
+        - 开头/中间的 思考...思考 块
+        - 开头/中间的 <!-- ... --> 注释
+        - 余下的 markdown 围栏
+        """
+        import re
+        if not content:
+            return content
+        # 1) 剥离 思考...思考 块 (跨行)
+        content = re.sub(r"思考\s*[\s\S]*?思考", "", content, flags=re.IGNORECASE)
+        # 2) 剥离 <!-- ... -->
+        content = re.sub(r"<!--[\s\S]*?-->", "", content)
+        # 3) 围栏
+        content = re.sub(r"^\s*```(?:json)?\s*", "", content)
+        content = re.sub(r"\s*```\s*$", "", content)
+        return content.strip()
 
     @staticmethod
     def _mock_chat(system: str, user: str) -> str:
