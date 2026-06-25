@@ -44,6 +44,41 @@ class ExtractionResult:
         return len(self.segments) > 0
 
 
+    def to_srt(self) -> str:
+        """导出 SRT 字幕格式 (兼容 PotPlayer / VLC / YouTube 上传)"""
+        lines = []
+        for i, s in enumerate(self.segments, 1):
+            start = self._format_srt_time(s.start)
+            end = self._format_srt_time(s.end)
+            lines.append(f"{i}\n{start} --> {end}\n{s.text}\n")
+        return "\n".join(lines)
+
+    def to_vtt(self) -> str:
+        """导出 WebVTT 字幕格式 (HTML5 video 兼容)"""
+        lines = ["WEBVTT", ""]
+        for i, s in enumerate(self.segments, 1):
+            start = self._format_vtt_time(s.start)
+            end = self._format_vtt_time(s.end)
+            lines.append(f"{i}\n{start} --> {end}\n{s.text}\n")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_srt_time(sec: float) -> str:
+        h = int(sec // 3600)
+        mi = int((sec % 3600) // 60)
+        s = int(sec % 60)
+        ms = int((sec - int(sec)) * 1000)
+        return f"{h:02d}:{mi:02d}:{s:02d},{ms:03d}"
+
+    @staticmethod
+    def _format_vtt_time(sec: float) -> str:
+        h = int(sec // 3600)
+        mi = int((sec % 3600) // 60)
+        s = int(sec % 60)
+        ms = int((sec - int(sec)) * 1000)
+        return f"{h:02d}:{mi:02d}:{s:02d}.{ms:03d}"
+    
+
 class Chapter(BaseModel):
     title: str
     start_seconds: float
@@ -74,7 +109,9 @@ class AnalysisResult(BaseModel):
     @staticmethod
     def _ts(sec: float) -> str:
         s = int(sec)
-        return f"{s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60:02d}:{s % 60:02d}"
+        if s >= 3600:
+            return f"{s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}"
+        return f"{s // 60:02d}:{s % 60:02d}"
 
     def to_markdown(self) -> str:
         lines = [

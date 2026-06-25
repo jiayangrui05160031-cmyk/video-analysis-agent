@@ -21,7 +21,8 @@ def main():
 @click.option("--no-transcribe", is_flag=True, help="禁用音频转录 fallback")
 @click.option("--output", "-o", default=None, help="保存 markdown 到文件")
 @click.option("--raw", is_flag=True, help="只输出原始转录, 不调用 LLM")
-def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool):
+@click.option("--format", "-f", default="md", type=click.Choice(["md", "srt", "vtt", "json", "raw"]), help="输出格式")
+def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str):
     """分析一个视频链接"""
     console.print(Panel.fit(f"[bold cyan]video-analysis-agent[/]\n{url}", title="开始分析"))
     agent = VideoAnalysisAgent(enable_transcribe=not no_transcribe)
@@ -44,21 +45,37 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool):
     console.print(f"[green]✓ 转录来源: {result.extraction.transcript_source}[/]")
     console.print(f"[green]✓ 段落数: {len(result.extraction.segments)}[/]")
 
-    if raw or not result.analysis:
-        text = result.extraction.raw_transcript
-        if output:
-            Path(output).write_text(text, encoding="utf-8")
-            console.print(f"[green]已保存原始转录: {output}[/]", markup=False, highlight=False)
-        else:
-            console.print(text[:3000] + ("\n..." if len(text) > 3000 else ""))
-        return
+    # --raw 强制 raw, --format 也可指定
+    fmt = "raw" if raw else format
 
-    md = result.analysis.to_markdown()
-    if output:
-        Path(output).write_text(md, encoding="utf-8")
-        console.print(f"[green]✓ 已保存: {output}[/]", markup=False, highlight=False)
+    if fmt == "raw":
+        text = result.extraction.raw_transcript
+        content = text
+    elif fmt == "srt":
+        content = result.extraction.to_srt()
+    elif fmt == "vtt":
+        content = result.extraction.to_vtt()
+    elif fmt == "json":
+        import json as _json
+        content = _json.dumps({
+            "meta": result.extraction.meta.__dict__,
+            "segments": [{"text": s.text, "start": s.start, "duration": s.duration} for s in result.extraction.segments],
+            "source": result.extraction.transcript_source,
+            "language": result.extraction.language,
+        }, ensure_ascii=False, indent=2)
+    elif fmt == "md" and result.analysis:
+        content = result.analysis.to_markdown()
     else:
-        console.print(Markdown(md))
+        content = result.extraction.raw_transcript
+
+    if output:
+        Path(output).write_text(content, encoding="utf-8")
+        console.print(f"[green]✓ 已保存 ({fmt}): {output}[/]", markup=False, highlight=False)
+    else:
+        console.print(content[:5000] + ("\n..." if len(content) > 5000 else ""))
+    return
+
+    # fmt=md 已在上方处理, 不应到这里
 
 
 @main.command()
