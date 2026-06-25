@@ -157,6 +157,31 @@ python tests/test_smoke.py
 python tests/test_integration.py
 ```
 
+## 从开源项目学到的
+
+本项目直接借鉴了三个开源项目的设计:
+
+### Agent-Reach (Panniantong/Agent-Reach, 40k⭐)
+- **probe_command 模式**: `doctor` 真实跑命令探测状态 (missing/ok/broken/timeout/error),不是只看 `which`
+- **multi-backend ordered priority**: 多个后端按优先级, 一个挂了自动切下一个
+- **B 站 yt-dlp 已放弃**: 2026-06 实测发现 B 站 412 风控封 yt-dlp, bili-cli 仍可用
+
+### bili-summary (Cansiny0320/bilibili-video-summary-agent)
+- **大音频自动切分**: >24MB 用 ffmpeg 拆成 chunk 串行转录, 时间偏移合并 (本项目 `_transcribe_chunked`)
+- **多 ASR provider**: 本项目目前只支持 faster-whisper 本地, 可扩展 OpenAI Whisper API / 火山 ASR
+- **严格 schema 验证**: 每段必须 start/end/text 都合法才接受
+
+### shiqiang4521/video-summary-agent
+- **LangGraph StateGraph 编排**: parse_url → extract → summarize → save_md, error 字段在每步 pass through
+- **filename sanitize**: `re.sub(r'[\\/:*?"<>|]', "_", title)[:50]` 移除 Windows 非法字符 (本项目 `src/utils.py`)
+- **LLM retry 2 次**: 第一次失败重试, 第二次失败才抛 (本项目 Summarizer)
+
+### 我自己加的 (无现成参考)
+- **三级 fallback** (YouTube): youtube-transcript-api → yt-dlp 字幕 → faster-whisper 音频转录
+- **追问模式**: 时间戳精确匹配 + 关键词回退 (无 LLM 也能用)
+- **多格式输出**: SRT / VTT / JSON / Raw 字幕导出
+- **Watch 模式**: feed 订阅 + 轮询 + 转录变化告警
+
 ## Roadmap
 
 - [ ] YouTube 元数据 (yt-dlp 补全 title/author)

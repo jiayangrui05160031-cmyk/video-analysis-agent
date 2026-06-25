@@ -42,7 +42,6 @@ class Summarizer:
     def summarize(self, extraction: ExtractionResult) -> AnalysisResult:
         if not extraction.has_transcript:
             raise ValueError(f"无转录内容: {extraction.error}")
-        # 长转录截断到 12k 字符 (避免 token 爆)
         transcript = extraction.raw_transcript
         if len(transcript) > 12_000:
             half = 6_000
@@ -55,7 +54,21 @@ class Summarizer:
             f"转录来源: {extraction.transcript_source}\n\n"
             f"转录:\n{transcript}"
         )
-        raw = self.llm.chat(SYSTEM_PROMPT, user_msg, temperature=0.3, max_tokens=4000)
+        # retry 2 次 (从 shiqiang4521 学)
+        last_err = None
+        raw = ""
+        for attempt in range(2):
+            try:
+                raw = self.llm.chat(SYSTEM_PROMPT, user_msg, temperature=0.3, max_tokens=4000)
+                if raw and raw.strip():
+                    break
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    continue
+                raise
+        if not raw:
+            raise RuntimeError(f"LLM 返回空 (重试2次): {last_err}")
         data = self._parse_json(raw)
         return AnalysisResult(
             url=extraction.meta.url,

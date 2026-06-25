@@ -87,33 +87,71 @@ def platforms(url: str):
     click.echo(p or "未识别")
 
 
+def _probe(name: str, cmd: list[str], timeout: int = 10) -> tuple[str, str]:
+    """真实跑命令探测 (从 Agent-Reach probe_command 学). 返回 (status, message)"""
+    import shutil
+    import subprocess as _sp
+    path = shutil.which(cmd[0])
+    if not path:
+        return "missing", f"{cmd[0]} 未安装"
+    try:
+        r = _sp.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if r.returncode == 0:
+            return "ok", (r.stdout or "").strip()[:60]
+        return "broken", (r.stderr or r.stdout or "").strip()[:60]
+    except _sp.TimeoutExpired:
+        return "timeout", f"{cmd[0]} {timeout}s 超时"
+    except Exception as e:
+        return "error", f"{type(e).__name__}: {e}"
+
+
 @main.command()
 def doctor():
-    """环境诊断: 检查 ffmpeg / yt-dlp / whisper / LLM 配置"""
-    import shutil, subprocess, os
+    """环境诊断: 真实跑命令探测 (Agent-Reach probe 风格)"""
     from src.llm.client import load_llm_config
 
-    console.print("[bold]环境诊断[/]\n")
-    checks = [
-        ("ffmpeg", shutil.which("ffmpeg")),
-        ("yt-dlp", shutil.which("yt-dlp")),
-        ("OPENAI_API_KEY", "已配置" if os.getenv("OPENAI_API_KEY") else "未配置"),
-        ("MINIMAX_API_KEY", "已配置" if os.getenv("MINIMAX_API_KEY") else "未配置"),
-    ]
-    cfg = load_llm_config()
-    checks.append(("LLM provider", cfg.provider))
-    for name, val in checks:
-        icon = "[green]✓[/]" if val else "[red]✗[/]"
-        console.print(f"{icon} {name}: {val}")
+    console.print("[bold]环境诊断[/] (probe_command 风格)\n")
 
-    if shutil.which("yt-dlp"):
-        r = subprocess.run(["yt-dlp", "--version"], capture_output=True, text=True)
-        console.print(f"[dim]  yt-dlp 版本: {r.stdout.strip()}[/]")
+    # 真实跑命令
+    probes = [
+        ("ffmpeg", ["ffmpeg", "-version"]),
+        ("ffprobe", ["ffprobe", "-version"]),
+        ("yt-dlp", ["yt-dlp", "--version"]),
+    ]
+    for name, cmd in probes:
+        status, msg = _probe(name, cmd)
+        icon = {"ok": "[green]✓[/]", "missing": "[red]✗ missing[/]",
+                "broken": "[red]✗ broken[/]", "timeout": "[yellow]⚠ timeout[/]",
+                "error": "[red]✗ error[/]"}.get(status, "[red]?[/]")
+        console.print(f"{icon} {name}: {msg}")
+
+    cfg = load_llm_config()
+    cfg_status = "已配置" if cfg.api_key != "mock" else "[yellow]未配置 (走 mock)[/]"
+    console.print(f"  LLM provider: {cfg.provider} ({cfg_status})")
+    if cfg.api_key != "mock":
+        console.print(f"    base_url: {cfg.base_url}")
+        console.print(f"    model: {cfg.model}")
+
+    # faster-whisper 检查
     try:
         from faster_whisper import WhisperModel  # noqa
         console.print("[green]✓[/] faster-whisper: 已安装")
     except ImportError:
-        console.print("[red]✗[/] faster-whisper: 未安装 (转录功能不可用)")
+        console.print("[red]✗[/] faster-whisper: 未安装 (本地转录不可用, 可改 OpenAI Whisper API)")
+
+    # 网络探测 (YouTube/B站 可达性)
+    import httpx
+    try:
+        r = httpx.get("https://www.youtube.com", timeout=5, follow_redirects=True)
+        console.print(f"[green]✓[/] YouTube 可达: {r.status_code}")
+    except Exception as e:
+        console.print(f"[red]✗[/] YouTube 不可达: {type(e).__name__}")
+    try:
+        r = httpx.get("https://api.bilibili.com/x/web-interface/view?bvid=BV1GJ411x7h7",
+                      timeout=5, headers={"User-Agent": "Mozilla/5.0"})
+        console.print(f"[green]✓[/] B站 API 可达: {r.status_code}")
+    except Exception as e:
+        console.print(f"[red]✗[/] B站 API 不可达: {type(e).__name__}")
 
 
 import time

@@ -27,8 +27,10 @@ class LocalWhisperTranscriber(BaseTranscriber):
             self._model = WhisperModel(self.model_size, **kwargs)
         return self._model
 
+    # Whisper API / 火山 / OpenAI Whisper 限制 ~25MB, 留 1MB buffer
+    MAX_AUDIO_BYTES = 24 * 1024 * 1024
+
     def transcribe(self, url: str, video_id: str) -> list[TranscriptSegment]:
-        # 本地路径 / file:// 直接走 ffmpeg 转 wav, 不走 yt-dlp
         local_path = None
         if url.startswith("file://"):
             local_path = url[7:]
@@ -57,16 +59,12 @@ class LocalWhisperTranscriber(BaseTranscriber):
                 if not wavs:
                     raise RuntimeError("yt-dlp 未产出 wav 文件")
                 actual = wavs[0]
-            model = self._load_model()
-            segments_iter, info = model.transcribe(
-                str(actual), beam_size=5, vad_filter=True, language="zh",
-            )
-            result = []
-            for seg in segments_iter:
-                result.append(TranscriptSegment(
-                    text=seg.text.strip(), start=seg.start, duration=seg.end - seg.start,
-                ))
-            return result
+
+            # 大文件自动切分 (>24MB 拆成 chunk 串行转录)
+            if actual.stat().st_size > self.MAX_AUDIO_BYTES:
+                return self._transcribe_chunked(actual)
+
+            return self._transcribe_single(actual)
         finally:
             for p in tmp_dir.glob("*"):
                 try:
@@ -77,6 +75,67 @@ class LocalWhisperTranscriber(BaseTranscriber):
                 tmp_dir.rmdir()
             except Exception:
                 pass
+
+    def _transcribe_single(self, audio_path: Path) -> list[TranscriptSegment]:
+        model = self._load_model()
+        segments_iter, info = model.transcribe(
+            str(audio_path), beam_size=5, vad_filter=True, language="zh",
+        )
+        return [TranscriptSegment(text=seg.text.strip(), start=seg.start,
+                                   duration=seg.end - seg.start)
+                for seg in segments_iter]
+
+    def _transcribe_chunked(self, audio_path: Path, chunk_seconds: int = 600) -> list[TranscriptSegment]:
+        """长音频自动切分串行转录, 每段带时间偏移"""
+        # 先获取时长
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        try:
+            total = float(probe.stdout.strip())
+        except Exception:
+            return self._transcribe_single(audio_path)
+
+        chunks_dir = audio_path.parent / "chunks"
+        chunks_dir.mkdir(exist_ok=True)
+        all_segments: list[TranscriptSegment] = []
+        offset = 0.0
+        idx = 0
+        try:
+            while offset < total:
+                chunk_path = chunks_dir / f"chunk_{idx:03d}.wav"
+                r = subprocess.run(
+                    ["ffmpeg", "-y", "-ss", str(offset), "-t", str(chunk_seconds),
+                     "-i", str(audio_path), "-ac", "1", "-ar", "16000", str(chunk_path)],
+                    capture_output=True, text=True, timeout=120,
+                )
+                if r.returncode != 0 or not chunk_path.exists():
+                    break
+                model = self._load_model()
+                it, _ = model.transcribe(str(chunk_path), beam_size=5, vad_filter=True, language="zh")
+                for seg in it:
+                    all_segments.append(TranscriptSegment(
+                        text=seg.text.strip(),
+                        start=seg.start + offset,
+                        duration=seg.end - seg.start,
+                    ))
+                offset += chunk_seconds
+                idx += 1
+                # 控制台进度
+                print(f"  transcriber chunk {idx}/{(int(total)//chunk_seconds)+1}: {min(offset,total):.0f}/{total:.0f}s")
+        finally:
+            for p in chunks_dir.glob("*"):
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+            try:
+                chunks_dir.rmdir()
+            except Exception:
+                pass
+        return all_segments
 
 
 
