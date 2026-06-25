@@ -1,6 +1,8 @@
 from __future__ import annotations
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
+from dotenv import load_dotenv
+load_dotenv()
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from src.agent.orchestrator import VideoAnalysisAgent
@@ -51,6 +53,81 @@ class AnalyzeResponse(BaseModel):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/transcript/{video_id}.{fmt}")
+def download_transcript(video_id: str, fmt: str, url: str = ""):
+    """直接下载 SRT/VTT/JSON 字幕文件 (无需 LLM)
+
+    用法: GET /transcript/VIDEOID.srt?url=YOUTUBE_URL
+    """
+    if not url:
+        raise HTTPException(400, "需要 url 查询参数")
+    if fmt not in ("srt", "vtt", "json", "raw"):
+        raise HTTPException(400, f"不支持的格式: {fmt}")
+    agent = get_agent()
+    r = agent.analyze(url, summarize=False)
+    if not r.extraction.meta or not r.extraction.has_transcript:
+        raise HTTPException(422, r.extraction.error or "无字幕")
+    if fmt == "srt":
+        content = r.extraction.to_srt()
+        media_type = "application/x-subrip"
+    elif fmt == "vtt":
+        content = r.extraction.to_vtt()
+        media_type = "text/vtt"
+    elif fmt == "json":
+        import json as _json
+        content = _json.dumps({
+            "meta": r.extraction.meta.__dict__,
+            "segments": [{"text": s.text, "start": s.start, "duration": s.duration}
+                         for s in r.extraction.segments],
+            "source": r.extraction.transcript_source,
+            "language": r.extraction.language,
+        }, ensure_ascii=False, indent=2)
+        media_type = "application/json"
+    else:
+        content = r.extraction.raw_transcript
+        media_type = "text/plain"
+    return Response(content=content, media_type=media_type,
+                    headers={"Content-Disposition": f'attachment; filename="{video_id}.{fmt}"'})
+
+
+class TranslateRequest(BaseModel):
+    url: str
+    target_lang: str = "zh"
+    fmt: str = "srt"  # srt / vtt / json
+
+
+@app.post("/translate", response_model=AnalyzeResponse)
+def translate(req: TranslateRequest):
+    """翻译字幕到目标语言 (需 LLM key)
+
+    用法: POST /translate {"url": "...", "target_lang": "zh"}
+    """
+    if req.target_lang not in ("en", "zh", "ja", "ko", "fr", "de", "es", "ru"):
+        raise HTTPException(400, f"不支持目标语言: {req.target_lang}")
+    if req.fmt not in ("srt", "vtt", "json", "raw"):
+        raise HTTPException(400, f"不支持格式: {req.fmt}")
+    agent = get_agent()
+    r = agent.analyze(req.url, summarize=False)
+    if not r.extraction.meta or not r.extraction.has_transcript:
+        raise HTTPException(422, r.extraction.error or "无字幕")
+    from src.llm.translator import Translator
+    translator = Translator(target_lang=req.target_lang)
+    if req.fmt == "srt":
+        content = translator.translate_to_srt(r.extraction.segments, req.target_lang)
+    elif req.fmt == "vtt":
+        content = translator.translate_to_srt(r.extraction.segments, req.target_lang).replace(",", ".")
+    elif req.fmt == "json":
+        import json as _json
+        results = translator.translate_segments(r.extraction.segments, req.target_lang)
+        content = _json.dumps(results, ensure_ascii=False, indent=2)
+    else:
+        results = translator.translate_segments(r.extraction.segments, req.target_lang)
+        content = "\n".join(f"[{r['index']:03d}] {r['translated']}" for r in results)
+    return Response(content=content, media_type="text/plain",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{r.extraction.meta.video_id}.{req.target_lang}.{req.fmt}"'})
 
 
 @app.post("/analyze", response_model=AnalyzeResponse)

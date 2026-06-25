@@ -26,7 +26,8 @@ def main():
 @click.option("--format", "-f", default="md", type=click.Choice(["md", "srt", "vtt", "json", "raw"]), help="输出格式")
 @click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR 提供方")
 @click.option("--keyframes", "-k", default=0, help="关键帧数量 (0=不抽, 推荐 4-6)")
-def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str, keyframes: int):
+@click.option("--translate-to", default=None, help="翻译字幕到目标语言 (en/zh/ja/...), 需 LLM key")
+def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str, keyframes: int, translate_to: str | None):
     """分析一个视频链接"""
     console.print(Panel.fit(f"[bold cyan]video-analysis-agent[/]\n{url}", title="开始分析"))
     agent = VideoAnalysisAgent(enable_transcribe=not no_transcribe, asr=asr)
@@ -68,6 +69,19 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
         content_out = result.analysis.to_markdown()
     else:
         content_out = result.extraction.raw_transcript
+
+    # 翻译
+    if translate_to:
+        from src.llm.translator import Translator
+        translator = Translator(target_lang=translate_to)
+        if fmt == "srt":
+            content_out = translator.translate_to_srt(result.extraction.segments, translate_to)
+        elif fmt == "vtt":
+            content_out = translator.translate_to_srt(result.extraction.segments, translate_to).replace(",", ".")
+        else:
+            results = translator.translate_segments(result.extraction.segments, translate_to)
+            content_out = "\n".join(f"[{r['index']:03d}] {r['translated']}" for r in results)
+        console.print(f"[green]OK 翻译到 {translate_to}[/]", markup=False)
 
     if output:
         Path(output).write_text(content_out, encoding="utf-8")

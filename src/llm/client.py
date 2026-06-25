@@ -59,21 +59,24 @@ class LLMClient:
 
     @staticmethod
     def _strip_thinking(content: str) -> str:
-        """剥离 reasoning/thinking 块 (MiniMax-M3 / DeepSeek-R1 等会输出 思考过程)
+        """剥离 reasoning/thinking 块 (MiniMax-M3 / DeepSeek-R1 等会输出思考过程)
 
         处理:
-        - 开头/中间的 思考...思考 块
-        - 开头/中间的 <!-- ... --> 注释
-        - 余下的 markdown 围栏
+        - 思考过程 (DeepSeek/MiniMax reasoning)
+        - 任意 tag (re.DOTALL)
+        - <!-- ... --> HTML 注释
+        - markdown 围栏
         """
         import re
         if not content:
             return content
-        # 1) 剥离 思考...思考 块 (跨行)
-        content = re.sub(r"思考\s*[\s\S]*?思考", "", content, flags=re.IGNORECASE)
-        # 2) 剥离 <!-- ... -->
+        # 1) 任意 XML/HTML 标签块 (跨行, 非贪婪) — DeepSeek/MiniMax 风格
+        content = re.sub(r"<([a-zA-Z][\w]*)\b[^>]*>[\s\S]*?</\1>", "", content)
+        # 2) 自闭合标签
+        content = re.sub(r"<[a-zA-Z][\w]*\b[^>]*/>", "", content)
+        # 3) HTML 注释
         content = re.sub(r"<!--[\s\S]*?-->", "", content)
-        # 3) 围栏
+        # 4) markdown 围栏
         content = re.sub(r"^\s*```(?:json)?\s*", "", content)
         content = re.sub(r"\s*```\s*$", "", content)
         return content.strip()
