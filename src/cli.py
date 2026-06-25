@@ -1,5 +1,9 @@
-"""video-analysis-agent CLI - click 命令入口"""
 from __future__ import annotations
+from dotenv import load_dotenv
+load_dotenv()
+from dotenv import load_dotenv
+load_dotenv()
+"""video-analysis-agent CLI - click 命令入口"""
 import sys
 import re
 from pathlib import Path
@@ -8,6 +12,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
 from src.agent.orchestrator import VideoAnalysisAgent
+from src.storage import Storage
 
 console = Console()
 
@@ -27,10 +32,34 @@ def main():
 @click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR 提供方")
 @click.option("--keyframes", "-k", default=0, help="关键帧数量 (0=不抽, 推荐 4-6)")
 @click.option("--translate-to", default=None, help="翻译字幕到目标语言 (en/zh/ja/...), 需 LLM key")
-def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str, keyframes: int, translate_to: str | None):
+@click.option("--bilingual/--no-bilingual", default=False, help="双语字幕 (原文 + 翻译)")
+@click.option("--no-cache", is_flag=True, help="禁用缓存")
+def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str, keyframes: int, translate_to: str | None, bilingual: bool, no_cache: bool):
     """分析一个视频链接"""
     console.print(Panel.fit(f"[bold cyan]video-analysis-agent[/]\n{url}", title="开始分析"))
     agent = VideoAnalysisAgent(enable_transcribe=not no_transcribe, asr=asr)
+    storage = Storage() if not no_cache else None
+
+    # 缓存命中检查
+    if storage:
+        cached = storage.get_cached(url)
+        if cached:
+            console.print("[dim]缓存命中,跳过分析[/]")
+            if format in ("srt", "vtt"):
+                content_out = cached.get("transcript_" + format, "")
+            elif format == "json":
+                import json as _json
+                content_out = _json.dumps(cached, ensure_ascii=False, indent=2)
+            elif format == "md":
+                content_out = cached.get("markdown", "")
+            else:
+                content_out = cached.get("raw_transcript", "")
+            if output:
+                Path(output).write_text(content_out, encoding="utf-8")
+                console.print(f"[green]OK 缓存 ({fmt}): {output}[/]", markup=False)
+            else:
+                console.print(content_out[:5000])
+            return
     platform = agent.dispatcher.detect_platform(url)
     if platform:
         console.print(f"[dim]检测到平台: {platform}[/]")
@@ -75,19 +104,39 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
         from src.llm.translator import Translator
         translator = Translator(target_lang=translate_to)
         if fmt == "srt":
-            content_out = translator.translate_to_srt(result.extraction.segments, translate_to)
+            content_out = translator.translate_to_srt(result.extraction.segments, translate_to, bilingual=bilingual)
         elif fmt == "vtt":
-            content_out = translator.translate_to_srt(result.extraction.segments, translate_to).replace(",", ".")
+            content_out = translator.translate_to_srt(result.extraction.segments, translate_to, bilingual=bilingual).replace(",", ".")
         else:
             results = translator.translate_segments(result.extraction.segments, translate_to)
-            content_out = "\n".join(f"[{r['index']:03d}] {r['translated']}" for r in results)
-        console.print(f"[green]OK 翻译到 {translate_to}[/]", markup=False)
+            if bilingual:
+                content_out = "\n\n".join(f"[{r['index']:03d}]\n{r['original']}\n{r['translated']}" for r in results)
+            else:
+                content_out = "\n".join(f"[{r['index']:03d}] {r['translated']}" for r in results)
+        bilingual_tag = " (双语)" if bilingual else ""; console.print(f"[green]OK 翻译到 {translate_to}{bilingual_tag}[/]", markup=False)
 
     if output:
         Path(output).write_text(content_out, encoding="utf-8")
         console.print(f"[green]OK 已保存 ({fmt}): {output}[/]", markup=False, highlight=False)
     else:
         console.print(content_out[:5000] + ("..." if len(content_out) > 5000 else ""))
+
+    # 写缓存 + history
+    if storage:
+        try:
+            storage.set_cached(url, {
+                "meta": result.extraction.meta.__dict__,
+                "platform": result.extraction.meta.platform,
+                "title": result.extraction.meta.title,
+                "markdown": result.analysis.to_markdown() if result.analysis else "",
+                "raw_transcript": result.extraction.raw_transcript,
+                "transcript_srt": result.extraction.to_srt(),
+                "transcript_vtt": result.extraction.to_vtt(),
+            })
+            if result.analysis:
+                storage.save_history(url, result.analysis.to_markdown(), result.analysis.overall_summary)
+        except Exception as e:
+            console.print(f"[dim]缓存写入失败: {e}[/]")
 
 
 @main.command()

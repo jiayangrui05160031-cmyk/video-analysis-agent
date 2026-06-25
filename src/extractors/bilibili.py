@@ -1,12 +1,23 @@
 from __future__ import annotations
 import re
+import json
+import subprocess
+import tempfile
 import httpx
+from pathlib import Path
 from src.extractors.base import BaseExtractor
 from src.models.video import ExtractionResult, TranscriptSegment
 
 
 class BilibiliExtractor(BaseExtractor):
     platform = "bilibili"
+
+    # B 站可能出现的所有 lan code (含 AI 字幕变种)
+    SUBTITLE_LAN_PRIORITY = [
+        "zh-CN", "zh-Hans", "zh-CN-Hans", "zh-Hant", "zh-TW", "zh-HK",
+        "ai-zh", "ai-zh-CN", "ai-zh-Hans",
+        "zh-CN-yue", "yue-HK", "en-US", "en-GB", "ja", "ko",
+    ]
 
     def __init__(self, transcriber=None):
         self.transcriber = transcriber
@@ -43,7 +54,7 @@ class BilibiliExtractor(BaseExtractor):
         r.raise_for_status()
         j = r.json()
         if j.get("code") != 0:
-            raise ValueError(f"B站接口错误: {j.get('message')}")
+            msg = j.get("message"); raise ValueError("B站接口错误: " + str(msg))
         d = j["data"]
         return {
             "cid": d["cid"],
@@ -54,7 +65,8 @@ class BilibiliExtractor(BaseExtractor):
             "pic": d.get("pic", ""),
         }
 
-    def _get_subtitle(self, bvid: str, cid: int) -> tuple[list[TranscriptSegment], str]:
+    def _get_subtitle_via_api(self, bvid: str, cid: int) -> tuple[list[TranscriptSegment], str]:
+        """B 站 API + JSON subtitle (优先)"""
         r = self._client.get(
             "https://api.bilibili.com/x/player/v2",
             params={"bvid": bvid, "cid": cid},
@@ -63,18 +75,18 @@ class BilibiliExtractor(BaseExtractor):
         sub_info = r.json().get("data", {}).get("subtitle", {}).get("subtitles", [])
         if not sub_info:
             return [], ""
-        preferred = ["zh-CN", "zh-Hans", "zh-Hant", "ai-zh", "en-US"]
-        target = None
-        for p in preferred:
+        # 尝试所有 lan, 优先中文 (含 AI 字幕)
+        chosen = None
+        for lan in self.SUBTITLE_LAN_PRIORITY:
             for s in sub_info:
-                if s.get("lan") == p:
-                    target = s
+                if s.get("lan") == lan:
+                    chosen = s
                     break
-            if target:
+            if chosen:
                 break
-        if not target:
-            target = sub_info[0]
-        sub_url = "https:" + target["subtitle_url"]
+        if not chosen:
+            chosen = sub_info[0]
+        sub_url = "https:" + chosen["subtitle_url"]
         sub_json = self._client.get(sub_url).json()
         segs = [
             TranscriptSegment(
@@ -84,30 +96,77 @@ class BilibiliExtractor(BaseExtractor):
             )
             for item in sub_json.get("body", [])
         ]
-        return segs, target.get("lan_doc", target.get("lan", ""))
+        return segs, chosen.get("lan_doc", chosen.get("lan", ""))
+
+    def _get_subtitle_via_ytdlp(self, url: str, bvid: str) -> list[TranscriptSegment]:
+        """yt-dlp B 站字幕 fallback (Agent-Reach 说 B 站 yt-dlp 被 412 封,
+        但 2026.06 版 yt-dlp 可能修了 — 试一下)"""
+        with tempfile.TemporaryDirectory(prefix="bili_subs_") as td:
+            td_path = Path(td)
+            for lang in ("zh-Hans", "zh-CN", "zh", "en", "ai-zh"):
+                try:
+                    r = subprocess.run(
+                        ["yt-dlp", "--write-auto-sub", "--write-sub",
+                         "--sub-lang", lang, "--sub-format", "vtt/srt/best",
+                         "--skip-download",
+                         "-o", str(td_path / f"{bvid}.%(ext)s"),
+                         "--no-warnings", url],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    sub_files = (list(td_path.glob(f"{bvid}*.vtt")) +
+                                 list(td_path.glob(f"{bvid}*.srt")))
+                    if not sub_files:
+                        continue
+                    sub_file = sub_files[0]
+                    text = sub_file.read_text(encoding="utf-8", errors="ignore")
+                    segments = self._parse_vtt_or_srt(text)
+                    if segments:
+                        return segments
+                except Exception:
+                    continue
+        return []
+
+    @staticmethod
+    def _parse_vtt_or_srt(text: str) -> list[TranscriptSegment]:
+        """极简 VTT/SRT 解析 (复用 youtube.py 的实现)"""
+        from src.extractors.youtube import YouTubeExtractor
+        return YouTubeExtractor._parse_vtt(text)
 
     def extract(self, url: str, prefer_transcribe: bool = False) -> ExtractionResult:
         raw_vid = self.extract_video_id(url)
         meta = self._make_meta(url, raw_vid or "unknown")
         if not raw_vid:
             return ExtractionResult(meta=meta, error="无法解析 B 站视频 ID")
+        if raw_vid.startswith("av"):
+            try:
+                raw_vid = self._resolve_bvid(raw_vid)
+                meta.video_id = raw_vid
+            except Exception:
+                return ExtractionResult(meta=meta, error="av 解析失败")
         try:
-            bvid = self._resolve_bvid(raw_vid)
-            meta.video_id = bvid
-            info = self._get_meta(bvid)
+            info = self._get_meta(raw_vid)
             meta.title = info["title"]
             meta.author = info["author"]
             meta.duration = info["duration"]
             meta.description = info["desc"]
             meta.thumbnail = info["pic"]
-            segments, lan = self._get_subtitle(bvid, info["cid"])
+            # 1) B 站 API 字幕
+            segments, lan = self._get_subtitle_via_api(raw_vid, info["cid"])
             source = "subtitle"
-            if not segments and self.transcriber:
-                segments = self.transcriber.transcribe(url, bvid)
+            if not segments:
+                # 2) yt-dlp fallback
+                segments = self._get_subtitle_via_ytdlp(url, raw_vid)
+                source = "subtitle-ytdlp"
+            if not segments and self.transcriber and prefer_transcribe:
+                # 3) 音频转录 fallback
+                segments = self.transcriber.transcribe(url, raw_vid)
                 source = "transcribed"
             if not segments:
-                return ExtractionResult(meta=meta, error="该视频无字幕且未配置 transcriber")
-            raw = "\n".join(
+                return ExtractionResult(
+                    meta=meta,
+                    error="该视频无字幕 (API/yt-dlp 均失败, 可启用 transcriber 兜底)",
+                )
+            raw = "\\n".join(
                 f"[{int(s.start // 60):02d}:{int(s.start % 60):02d}] {s.text}"
                 for s in segments
             )
