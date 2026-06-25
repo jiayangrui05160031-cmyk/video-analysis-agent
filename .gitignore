@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.env
+*.mp4
+*.wav
+*.mp3
+*.vtt
+*.srt
+tmp/
+data/cache/
+data/downloads/
+data/*.md
+.idea/
+.vscode/

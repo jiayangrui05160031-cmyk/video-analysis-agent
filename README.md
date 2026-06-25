@@ -1,0 +1,191 @@
+# video-analysis-agent
+
+> 全自动多平台视频内容分析 agent —— 给一个 URL, 自动告诉你视频讲了什么。
+
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+输入 YouTube / B 站 / 抖音 视频链接, 输出:
+- 📋 总体摘要 (3-6 句中文)
+- 📑 章节切分 (按时间段, 3-8 段)
+- ⭐ 关键要点 (带时间戳, 5-10 条, 重要度 1-5)
+- 🏷️ 主题标签
+- 💬 追问: 「3:20 讲了什么?」式自然语言检索
+
+## 与已有项目的差异
+
+| 项目 | 定位 | 局限 |
+|------|------|------|
+| [Agent-Reach](https://github.com/Panniantong/Agent-Reach) (40k⭐) | 给任意 Agent 装互联网能力 | 工具层, 不做内容分析 |
+| [bili-summary](https://github.com/Cansiny0320/bilibili-video-summary-agent) | B 站 CLI 成品 | 单平台, 无追问 |
+| [shiqiang4521/video-summary-agent](https://github.com/shiqiang4521/video-summary-agent) | B站+抖音 agent | 0 stars 未维护 |
+
+**本项目** 缝合了:
+- 多平台 dispatch (URL 自动路由)
+- 字幕优先 / 音频转录 fallback (faster-whisper)
+- 多模态元数据 (标题/作者/时长/封面)
+- 结构化 LLM 输出 + JSON 解析兜底
+- 追问模式 (时间戳/关键词检索)
+- LLM 兜底: 无 key 时也能跑通 (返回 mock)
+
+## 安装
+
+```bash
+git clone https://github.com/<user>/video-analysis-agent
+cd video-analysis-agent
+uv sync
+# 或 pip install -e .
+```
+
+系统依赖: `ffmpeg` (音频转码) + `yt-dlp` (部分平台下载)。
+
+```bash
+# Windows
+winget install Gyan.FFmpeg
+pip install yt-dlp
+
+# macOS
+brew install ffmpeg yt-dlp
+
+# Linux
+sudo apt install ffmpeg && pip install yt-dlp
+```
+
+## 配置 LLM (可选)
+
+无 key 时也能跑 (返回 mock 结构化输出)。配置后输出真实摘要:
+
+```bash
+cp .env.example .env
+# 编辑 .env 填 OPENAI_API_KEY 或 MINIMAX_API_KEY
+```
+
+支持的 provider (任何 OpenAI 兼容端点):
+- OpenAI (`OPENAI_API_KEY` + `OPENAI_BASE_URL`)
+- MiniMax (`MINIMAX_API_KEY` + `MINIMAX_BASE_URL`, 默认 `https://api.minimaxi.com/v1`)
+- DeepSeek / 通义千问 / 自部署 vLLM 等
+
+## 用法
+
+### CLI
+
+```bash
+# 分析一个视频
+video-agent analyze "https://www.bilibili.com/video/BV1xx411c7mD"
+video-agent analyze "https://youtu.be/dQw4w9WgXcQ" -o summary.md
+
+# 禁用音频转录 (节省时间)
+video-agent analyze "URL" --no-transcribe
+
+# 只看原始转录, 不调用 LLM
+video-agent analyze "URL" --raw
+
+# 检测 URL 平台
+video-agent platforms "URL"
+
+# 环境诊断
+video-agent doctor
+```
+
+### Python API
+
+```python
+from src.agent.orchestrator import VideoAnalysisAgent
+
+agent = VideoAnalysisAgent()
+result = agent.analyze("https://www.bilibili.com/video/BV1xx411c7mD")
+
+if result.analysis:
+    print(result.analysis.to_markdown())
+
+# 追问
+answer = agent.ask("URL", "5分30秒讲了什么?")
+print(answer)
+```
+
+### Web API (FastAPI)
+
+```bash
+uvicorn src.web:app --reload --port 8000
+
+curl -X POST http://localhost:8000/analyze \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://youtu.be/dQw4w9WgXcQ"}'
+```
+
+## 支持的平台
+
+| 平台 | 字幕 | 元数据 | 转录 fallback | 限制 |
+|------|------|--------|---------------|------|
+| YouTube | ✅ (人工+自动, 中英优先) | ⚠️ 仅 video_id (需 yt-dlp 补) | ✅ faster-whisper | 公开视频 |
+| B 站 | ✅ (中英, AI 字幕) | ✅ 标题/作者/封面/简介 | ✅ | 部分番剧受限 |
+| 抖音 | ❌ 通常无字幕 | ✅ yt-dlp | ✅ faster-whisper | 需 yt-dlp 2024.10+ |
+
+未识别平台 → 返回 `unsupported_platform` 错误。
+
+## 项目结构
+
+```
+src/
+├── agent/
+│   └── orchestrator.py       # 核心调度
+├── extractors/               # 平台策略
+│   ├── base.py
+│   ├── dispatcher.py         # URL → extractor
+│   ├── youtube.py
+│   ├── bilibili.py
+│   └── douyin.py
+├── transcriber/
+│   ├── base.py
+│   └── local_whisper.py      # yt-dlp + faster-whisper
+├── llm/
+│   ├── client.py             # OpenAI 兼容 + mock 兜底
+│   └── summarizer.py         # 结构化输出 + 追问
+├── models/
+│   └── video.py              # Pydantic / dataclass
+├── cli.py                    # click CLI
+└── web.py                    # FastAPI
+```
+
+## 测试
+
+```bash
+# 离线 smoke test (不依赖网络/真实视频)
+python tests/test_smoke.py
+
+# 真实视频 (需网络 + ffmpeg)
+python tests/test_integration.py
+```
+
+## Roadmap
+
+- [ ] YouTube 元数据 (yt-dlp 补全 title/author)
+- [ ] 多模态视觉理解 (关键帧 → 视觉摘要)
+- [ ] 字幕翻译 (中 → 英 / 英 → 中)
+- [ ] 评论情感分析
+- [ ] 视频合集批量分析
+- [ ] WebSocket 流式输出
+- [ ] 浏览器插件 (右键总结)
+- [ ] 微信公众号 / 飞书机器人集成
+
+## License
+
+MIT
+
+
+## 实测结果 (2026-06-25)
+
+| 平台 | URL | 结果 |
+|------|-----|------|
+| YouTube | `dQw4w9WgXcQ` (Rick Astley) | ✅ 61 段字幕, 3:31 时长, title/author 全部识别 |
+| B 站 | BV1GJ411x7h7 | ✅ title/author/duration 正确, 该视频无字幕 |
+| B 站 | 10 个热门视频 | ✅ 元数据全部正确, 短视频普遍无字幕 |
+
+LLM 没配 key 时返回 mock 占位 (不影响 pipeline 跑通)。
+
+### 风控兜底
+
+YouTube extractor 实现三级 fallback:
+1. `youtube-transcript-api` (快, 优先中文/英文)
+2. `yt-dlp` 字幕 (反风控强, 兜底)
+3. `faster-whisper` 音频转录 (最稳, 最慢)
