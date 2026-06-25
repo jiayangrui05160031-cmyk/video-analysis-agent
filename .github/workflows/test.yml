@@ -1,0 +1,38 @@
+name: tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Set up Python
+        run: uv python install 3.11
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run smoke tests
+        run: uv run python tests/test_smoke.py
+
+      - name: Run mock scenarios
+        run: uv run python tests/test_mock_scenarios.py
+
+      - name: Lint
+        run: |
+          uv run python -c "import ast; [ast.parse(open(p).read()) for p in __import__('pathlib').Path('src').rglob('*.py')]"
+
+      - name: CLI doctor
+        run: uv run video-agent doctor

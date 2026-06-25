@@ -55,6 +55,14 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/history")
+def list_history(limit: int = 20):
+    """历史分析列表"""
+    from src.storage import Storage
+    s = Storage()
+    return {"items": s.list_history(limit=limit)}
+
+
 @app.get("/transcript/{video_id}.{fmt}")
 def download_transcript(video_id: str, fmt: str, url: str = ""):
     """直接下载 SRT/VTT/JSON 字幕文件 (无需 LLM)

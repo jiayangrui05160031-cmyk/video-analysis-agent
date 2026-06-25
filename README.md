@@ -256,6 +256,34 @@ video-agent analyze URL --asr mock
 - **多格式输出**: SRT / VTT / JSON / Raw 字幕导出
 - **Watch 模式**: feed 订阅 + 轮询 + 转录变化告警
 
+## 实际能跑通的视频 (2026-06)
+
+| URL | 平台 | 字幕源 | 实测 |
+|-----|------|--------|------|
+| `https://www.youtube.com/watch?v=dQw4w9WgXcQ` | YouTube | subtitle (yt-dlp fallback) | ✅ 61 段英文歌词, 真 LLM 摘要 |
+| `https://www.youtube.com/watch?v=nzqlFIcCSWQ` | YouTube | subtitle | ✅ 李沐 Transformer 87分钟, 9 章节 11 要点, BLEU/超参数细节 |
+| `https://www.bilibili.com/video/BV1it411n73a` | B站 | transcribed (mock 演示) | ✅ 罗翔撒币祈福案, LLM 智能识别 mock + 推测主题 |
+
+**B 站说明**: 短视频/UP 主视频普遍无字幕 (B站生态现实)。需要字幕的视频类型:
+- 字幕组搬运 (日剧/动漫/纪录片)
+- 番剧 (官方字幕)
+- 知识区/科普区部分 UP 主
+- AI 字幕 (B站官方 ai-zh, 部分视频开启)
+
+**解决方案**: 配 LLM key + 启 `enable_transcribe=True` 时, 无字幕视频走 faster-whisper / OpenAI Whisper API 真转录。
+
+## GitHub Actions CI
+
+`.github/workflows/test.yml` — push/PR 自动跑:
+- smoke + mock scenarios
+- AST 语法检查
+- CLI doctor 环境探测
+
+## 历史记录
+
+Web UI 底部 "历史记录" 链接 → `/history` 端点 → SQLite (`~/.video-analysis-agent.db`)。
+CLI 默认缓存命中跳过分析 (7 天 TTL), `--no-cache` 强制重跑。
+
 ## Roadmap
 
 - [ ] YouTube 元数据 (yt-dlp 补全 title/author)
