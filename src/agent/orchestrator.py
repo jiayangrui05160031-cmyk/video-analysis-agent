@@ -18,16 +18,36 @@ class VideoAnalysisAgent:
     """核心 orchestrator: URL → 平台提取 → 转录兜底 → LLM 结构化分析"""
 
     def __init__(self, transcriber=None, llm: LLMClient | None = None,
-                 enable_transcribe: bool = True):
+                 enable_transcribe: bool = True, asr: str = "auto"):
+        """asr: 'auto' | 'local' | 'openai-api' | 'mock'"""
         self.llm = llm or LLMClient()
         self.transcriber = transcriber
         if enable_transcribe and not transcriber:
-            try:
-                self.transcriber = LocalWhisperTranscriber(model_size="base")
-            except Exception:
-                self.transcriber = MockTranscriber()
+            self.transcriber = self._pick_asr(asr)
         self.dispatcher = Dispatcher(transcriber=self.transcriber)
         self.summarizer = Summarizer(llm=self.llm)
+
+    @staticmethod
+    def _pick_asr(mode: str):
+        if mode == "mock":
+            from src.transcriber.local_whisper import MockTranscriber
+            return MockTranscriber()
+        if mode == "openai-api":
+            try:
+                from src.transcriber.openai_whisper import OpenAIWhisperTranscriber
+                tr = OpenAIWhisperTranscriber()
+                tr._get_client()  # 提前验证 key
+                return tr
+            except Exception as e:
+                print("[warn] OpenAI Whisper 不可用, 降级到本地: %s" % e)
+        if mode in ("auto", "local"):
+            try:
+                from src.transcriber.local_whisper import LocalWhisperTranscriber
+                return LocalWhisperTranscriber(model_size="base")
+            except Exception:
+                from src.transcriber.local_whisper import MockTranscriber
+                return MockTranscriber()
+        return None
 
     def analyze(self, url: str, summarize: bool = True) -> PipelineResult:
         extractor = self.dispatcher.get_extractor(url)

@@ -157,6 +157,50 @@ python tests/test_smoke.py
 python tests/test_integration.py
 ```
 
+## ASR 提供方 (自动转录)
+
+当视频无字幕时,自动下载音频转录。支持 3 种 ASR:
+
+| 提供方 | 命令 | 速度 | 成本 | 适用 |
+|--------|------|------|------|------|
+| **OpenAI Whisper API** | `--asr openai-api` | 快 (无需下模型) | $0.006/min | 有 OPENAI_API_KEY |
+| **Local faster-whisper** | `--asr local` (默认) | 慢 (首跑要下 75MB+) | 免费 | 离线/隐私 |
+| **Mock** | `--asr mock` | 即时 | 免费 | 测试/demo |
+
+```bash
+# 默认: 优先字幕, 没字幕自动本地转录
+video-agent analyze URL
+
+# 强制用 OpenAI Whisper API (需要 OPENAI_API_KEY env)
+OPENAI_API_KEY=sk-xxx video-agent analyze URL --asr openai-api
+
+# Mock 转录 (无环境/演示)
+video-agent analyze URL --asr mock
+```
+
+代码: `src/transcriber/{openai_whisper,local_whisper}.py`
+
+## Mock LLM 演示 (无 API key)
+
+没配 LLM API key 时, 会基于真实转录生成**结构化** fake 摘要 (演示效果):
+
+```
+## 总体摘要
+[mock摘要] 今天讲讲 Python 异步编程 / asyncio 是核心库. 本视频共 12 段, 时长 60 秒, 主题涉及 Python, asyncio, await. 配置 LLM API key 后将输出真实 AI 摘要。
+
+**主题标签**: #Python #asyncio #await
+
+## 章节
+### [00:00] Python asyncio - 第1段
+[mock] 今天讲讲 Python 异步编程 / asyncio 是核心库
+
+### [00:20] Python asyncio - 第2段
+[mock] await 关键字用于等待 / 协程调度
+...
+```
+
+避免出现空 markdown, 让 demo 视频可看。配 key 后立即出真实摘要。
+
 ## 从开源项目学到的
 
 本项目直接借鉴了三个开源项目的设计:

@@ -22,10 +22,11 @@ def main():
 @click.option("--output", "-o", default=None, help="保存 markdown 到文件")
 @click.option("--raw", is_flag=True, help="只输出原始转录, 不调用 LLM")
 @click.option("--format", "-f", default="md", type=click.Choice(["md", "srt", "vtt", "json", "raw"]), help="输出格式")
-def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str):
+@click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR 提供方")
+def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str):
     """分析一个视频链接"""
     console.print(Panel.fit(f"[bold cyan]video-analysis-agent[/]\n{url}", title="开始分析"))
-    agent = VideoAnalysisAgent(enable_transcribe=not no_transcribe)
+    agent = VideoAnalysisAgent(enable_transcribe=not no_transcribe, asr=asr)
     platform = agent.dispatcher.detect_platform(url)
     if platform:
         console.print(f"[dim]检测到平台: {platform}[/]")
