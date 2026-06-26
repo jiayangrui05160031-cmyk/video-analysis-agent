@@ -122,17 +122,50 @@ class Summarizer:
 
     @staticmethod
     def _parse_json(raw: str) -> dict:
-        raw = raw.strip()
-        # 去掉 markdown 包裹
-        raw = re.sub(r"^```(?:json)?", "", raw).strip()
-        raw = re.sub(r"```$", "", raw).strip()
+        """智能解析 LLM 返回 (处理 thinking 块 + 截断 + markdown 围栏)
+
+        之前 bug: brace-matching fallback 把 raw[:500] 当 overall_summary.
+        修复: brace 配对找最外层完整 {} (从后往前试, 第一个能 parse 的就是最大完整 JSON).
+        """
+        from src.llm.client import LLMClient
+        raw = LLMClient._strip_thinking(raw.strip())
+        if not raw:
+            return {}
+        # 完整 parse
         try:
-            return json.loads(raw)
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
         except Exception:
-            m = re.search(r"\{[\s\S]*\}", raw)
-            if m:
-                try:
-                    return json.loads(m.group(0))
-                except Exception:
-                    pass
-            return {"overall_summary": raw[:500], "topics": [], "chapters": [], "key_points": [], "sentiment": "neutral"}
+            pass
+        # 截断场景: brace-matching 找最外层完整 {}
+        depth = 0
+        start = -1
+        best_end = -1
+        for i, c in enumerate(raw):
+            if c == "{":
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    candidate = raw[start:i + 1]
+                    try:
+                        data = json.loads(candidate)
+                        if isinstance(data, dict):
+                            best_end = i + 1
+                    except Exception:
+                        pass
+                    start = -1
+        if best_end > 0:
+            return json.loads(raw[:best_end])
+        # 完全 parse 失败: 返回空 dict (不要把整段 raw 当 summary)
+        return {
+            "overall_summary": "",
+            "topics": [],
+            "chapters": [],
+            "key_points": [],
+            "sentiment": "neutral",
+            "_parse_error": "LLM 输出无法 parse 为 JSON (可能是 thinking 块未剥离或输出被截断)",
+        }
