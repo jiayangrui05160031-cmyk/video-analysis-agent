@@ -1,5 +1,54 @@
 # video-analysis-agent
 
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![GitHub Actions](https://github.com/jiayangrui05160031-cmyk/video-analysis-agent/actions/workflows/test.yml/badge.svg)](.github/workflows/test.yml)
+
+> 🎬 自动多平台视频内容分析 agent: 给一个 URL,自动告诉你视频讲了什么 (字幕 + LLM 摘要 + 跨视频聚合)
+> 支持 YouTube / B站 / 抖音 / 本地文件
+
+## 功能
+
+- 📋 **总体摘要** (3-6 句中文)
+- 📑 **章节切分** (按时间段)
+- ⭐ **关键要点** (带时间戳, 1-5 星)
+- 🏷️ **主题标签**
+- 🌐 **字幕翻译** (中↔英/日/韩..., 双语合并)
+- 🔍 **追问**: "3:20 讲了什么?" 自然语言检索
+- 📊 **跨视频聚合**: 一次分析 N 视频 → LLM 综述
+- 🎯 **自动发现**: 关键词 → 相关视频 top K
+- 💬 **弹幕分析** (B 站特色: 高频词 + 时间分布)
+
+## 快速开始
+
+```bash
+git clone https://github.com/jiayangrui05160031-cmyk/video-analysis-agent
+cd video-analysis-agent
+
+# 安装依赖 (uv 推荐, 也可用 pip)
+uv sync
+
+# 复制并填入 LLM API Key (必填, 否则摘要走 mock 兜底)
+cp .env.example .env
+# 编辑 .env 填入 MINIMAX_API_KEY=sk-...  (或 OPENAI_API_KEY)
+
+# 验证环境
+uv run video-agent doctor
+
+# 分析一个视频
+uv run video-agent analyze "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+# 一条龙: discover → analyze → aggregate 综述
+uv run video-agent e2e "李永乐 物理" --top-k 5
+
+# Web UI
+uv run uvicorn src.web:app --port 8000
+# 浏览器打开 http://localhost:8000
+```
+
+## 11 个 CLI 命令
+
+
 > 全自动多平台视频内容分析 agent —— 给一个 URL, 自动告诉你视频讲了什么。
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
