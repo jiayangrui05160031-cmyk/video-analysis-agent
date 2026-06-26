@@ -520,5 +520,108 @@ def e2e(keyword, top_k, title, output, concurrency, asr):
     console.print(f"[bold]完成![/] 整个流程跑完, 综述在 [cyan]{summary_path}[/]")
 
 
+
+
+
+@main.command()
+@click.argument("bv_or_url")
+@click.option("--output", "-o", default="data/bili_series", help="输出目录")
+@click.option("--concurrency", "-j", default=3, help="并发数")
+@click.option("--asr", default="local", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR")
+@click.option("--aggregate/--no-aggregate", default=True, help="最后是否聚合综述")
+@click.option("--with-danmu/--no-danmu", default=True, help="是否分析弹幕")
+def bili_series(bv_or_url, output, concurrency, asr, aggregate, with_danmu):
+    """B 站合集/多P/番剧分析: 一次跑完整组
+
+    用法:
+      video-agent bili-series BV1xxxxx
+      video-agent bili-series https://www.bilibili.com/video/BV1xxxxx
+    """
+    from src.extractors.bilibili import BilibiliExtractor
+    from src.aggregator import Aggregator
+    from src.extractors.bilibili_danmu import fetch_danmu, analyze_danmu, danmu_to_markdown
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    ex = BilibiliExtractor()
+
+    # 1. 探测系列
+    console.print(f"[bold cyan][1/3][/] 探测合集: {bv_or_url}")
+    series = ex.get_series_videos(bv_or_url)
+    if not series:
+        console.print(f"[yellow]该视频不是合集/多P/番剧, 单独分析当前 BV[/]")
+        bvid = ex.extract_video_id(bv_or_url) or bv_or_url
+        # 单独拿当前视频
+        view = ex._client.get("https://api.bilibili.com/x/web-interface/view",
+                                params={"bvid": bvid}).json()["data"]
+        series = [{"bvid": bvid, "title": view["title"], "cid": view["cid"],
+                   "duration": view["duration"], "aid": view["aid"]}]
+    console.print(f"[green]OK[/] 找到 {len(series)} 个视频")
+    for i, v in enumerate(series, 1):
+        console.print(f"  [{i}] {v.get('title', '?')[:50]} ({v.get('duration', 0)}s)")
+
+    # 2. 并发分析
+    console.print(f"[bold cyan][2/3][/] 并发分析 (并发 {concurrency})")
+    agent = VideoAnalysisAgent(enable_transcribe=(asr != "mock"), asr=asr)
+    md_dir = out / "md"
+    md_dir.mkdir(exist_ok=True)
+    results = []
+
+    def _analyze(v):
+        bv = v.get("bvid", "")
+        if not bv:
+            return None
+        try:
+            r = agent.analyze(f"https://www.bilibili.com/video/{bv}", summarize=True)
+            if r.analysis:
+                # 弹幕
+                danmu_md = ""
+                if with_danmu and r.extraction.meta and v.get("cid"):
+                    try:
+                        ds = fetch_danmu(v["cid"], max_count=2000)
+                        if ds:
+                            analysis = analyze_danmu(ds)
+                            danmu_md = danmu_to_markdown(analysis)
+                    except Exception:
+                        pass
+                safe = re.sub(r"[\\/:*?\"<>|]", "_", bv)[:60]
+                md = r.analysis.to_markdown()
+                if danmu_md:
+                    md += "\n\n" + danmu_md
+                (md_dir / f"{safe}.md").write_text(md, encoding="utf-8")
+                return r.analysis
+        except Exception as e:
+            console.print(f"[red]FAIL[/] {bv}: {e}")
+        return None
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
+                  BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                  TimeElapsedColumn(), console=console) as progress:
+        task = progress.add_task("分析合集", total=len(series))
+        with ThreadPoolExecutor(max_workers=max(1, min(concurrency, 5))) as pool:
+            futures = {pool.submit(_analyze, v): v for v in series}
+            for fut in as_completed(futures):
+                result = fut.result()
+                if result:
+                    results.append(result)
+                progress.update(task, advance=1)
+
+    if not results:
+        console.print("[red]没成功分析的视频[/]"); sys.exit(1)
+
+    # 3. 聚合
+    if aggregate and len(results) > 1:
+        console.print(f"[bold cyan][3/3][/] 聚合综述 ({len(results)} 视频)")
+        agg = Aggregator()
+        data = agg.aggregate(results)
+        data["title"] = f"{series[0].get('title', 'B站合集')[:30]} 综述 ({len(results)} 视频)"
+        summary_path = out / "summary.md"
+        summary_path.write_text(agg.to_markdown(data), encoding="utf-8")
+        console.print(f"[green]OK 综述: {summary_path}[/]")
+    else:
+        console.print(f"[dim]跳过聚合 (单视频 or --no-aggregate)[/]")
+    console.print(f"[bold]完成![/] 输出目录: {out}")
+
+
 if __name__ == "__main__":
     main()
