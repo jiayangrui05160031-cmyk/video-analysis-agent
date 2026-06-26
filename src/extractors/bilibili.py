@@ -127,16 +127,22 @@ class BilibiliExtractor(BaseExtractor):
         return []
 
 
-    def _download_via_official_api(self, url: str, bvid: str, cid: int) -> str:
+    def _download_via_official_api(self, url: str, bvid: str, cid: int, quality: int = 80) -> str:
         """通过 B 站官方 playurl API 拿视频直链 + 下载到临时目录
 
-        绕过 yt-dlp B 站 412 风控. 匿名也能拿到低画质 (qn=16) 视频.
+        绕过 yt-dlp B 站 412 风控. 匿名也能拿到视频 (qn=80 = 1080p, 默认).
+        quality:
+          16 = 360p (最低, 几乎必定有)
+          32 = 480p
+          64 = 720p
+          80 = 1080p (默认, 匿名能拿到)
+          112 = 1080p+ 高码率 (部分视频)
         返回下载的 wav 文件路径 (已用 ffmpeg 转 wav).
         """
         import tempfile
         r = self._client.get(
             "https://api.bilibili.com/x/player/playurl",
-            params={"bvid": bvid, "cid": cid, "qn": 16, "fnval": 0, "fnver": 0, "fourk": 0}
+            params={"bvid": bvid, "cid": cid, "qn": quality, "fnval": 0, "fnver": 0, "fourk": 0}
         )
         r.raise_for_status()
         j = r.json()
@@ -221,3 +227,74 @@ class BilibiliExtractor(BaseExtractor):
             )
         except Exception as e:
             return ExtractionResult(meta=meta, error=f"B站提取失败: {e}")
+
+    def get_series_videos(self, bvid_or_url: str) -> list[dict]:
+        """B 站系列/合集视频列表
+
+        返回 [{bvid, title, cid, duration, aid, ...}]
+        支持: ugc_season (UP主合集) + 番剧 ss/ep
+        """
+        bvid = self.extract_video_id(bvid_or_url) if bvid_or_url.startswith("http") else bvid_or_url
+        if not bvid:
+            return []
+        all_arcs = []
+        try:
+            r = self._client.get(
+                "https://api.bilibili.com/x/web-interface/view",
+                params={"bvid": bvid}
+            )
+            data = r.json().get("data", {})
+            if not data:
+                return []
+            # 1) ugc_season (UP 主合集)
+            ugc_season = data.get("ugc_season") or {}
+            if ugc_season.get("id"):
+                for section in ugc_season.get("sections", []):
+                    for arc in section.get("arcs", []):
+                        all_arcs.append({
+                            "bvid": arc.get("bvid", ""),
+                            "title": arc.get("title", ""),
+                            "cid": arc.get("cid", 0),
+                            "duration": arc.get("duration", 0),
+                            "aid": arc.get("aid", 0),
+                        })
+            # 2) ugc_seasons (多 P)
+            if not all_arcs:
+                for s in (data.get("ugc_seasons") or []):
+                    sid = s.get("id")
+                    if sid:
+                        rr = self._client.get(
+                            "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list",
+                            params={"mid": data["owner"]["mid"], "season_id": sid, "sort_reverse": False}
+                        )
+                        for a in rr.json().get("data", {}).get("archives", []):
+                            all_arcs.append({
+                                "bvid": a.get("bvid", ""),
+                                "title": a.get("title", ""),
+                                "cid": 0,
+                                "duration": a.get("duration", 0),
+                                "aid": a.get("aid", 0),
+                            })
+            # 3) 番剧 ss/ep
+            if not all_arcs:
+                redirect_url = data.get("redirect_url", "")
+                if "/bangumi/play/" in redirect_url:
+                    ssid_m = re.search(r"ss(\d+)", redirect_url)
+                    if ssid_m:
+                        r2 = self._client.get(
+                            "https://api.bilibili.com/pgc/web/season/sections",
+                            params={"season_id": int(ssid_m.group(1))}
+                        )
+                        for section in r2.json().get("result", {}).get("main_section", {}).get("episodes", []):
+                            all_arcs.append({
+                                "bvid": "",
+                                "title": section.get("title", ""),
+                                "aid": section.get("aid", 0),
+                                "cid": section.get("cid", 0),
+                                "duration": section.get("duration", 0) * 1000,
+                                "epid": section.get("id", 0),
+                                "long_title": section.get("long_title", ""),
+                            })
+        except Exception as e:
+            print(f"[warn] get_series_videos: {e}")
+        return all_arcs
