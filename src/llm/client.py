@@ -13,14 +13,25 @@ class LLMConfig:
 
 
 def load_llm_config() -> LLMConfig:
-    """优先级: OPENAI_API_KEY > MINIMAX_API_KEY > mock 兜底"""
+    """从环境变量读 LLM 配置.
+
+    优先级:
+      1. OPENAI_* 变量 (推荐, 兼容所有 OpenAI 协议端点)
+      2. MINIMAX_* 变量 (向后兼容老配置, 用户默认 MiniMax-M3)
+      3. mock 兜底 (无 key 也能跑 pipeline, 只是摘要走模板)
+
+    用户只需在 .env 填 OPENAI_API_KEY + OPENAI_BASE_URL + OPENAI_MODEL 三项,
+    可对接: OpenAI / DeepSeek / 通义千问 / MiniMax / 自部署 vLLM / 等任何兼容服务.
+    """
+    # 优先 OPENAI_*
     if os.getenv("OPENAI_API_KEY"):
         return LLMConfig(
             api_key=os.environ["OPENAI_API_KEY"],
             base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
             model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-            provider="openai",
+            provider="openai-compatible",
         )
+    # fallback: MINIMAX_* (项目历史默认)
     if os.getenv("MINIMAX_API_KEY"):
         return LLMConfig(
             api_key=os.environ["MINIMAX_API_KEY"],
@@ -28,9 +39,9 @@ def load_llm_config() -> LLMConfig:
             model=os.getenv("MINIMAX_MODEL", "MiniMax-M3"),
             provider="minimax",
         )
-    # mock 兜底: 没有 key 也能跑通, 只是返回结构化模板
+    # mock 兜底: 没 key 时返回结构化模板摘要
     return LLMConfig(
-        api_key="mock", base_url="http://localhost:0", model="mock", provider="mock",
+        api_key="mock", base_url="http://localhost:0", model="mock-template", provider="mock",
     )
 
 
