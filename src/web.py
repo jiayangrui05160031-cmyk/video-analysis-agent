@@ -35,6 +35,58 @@ class AnalyzeRequest(BaseModel):
     raw_only: bool = False
 
 
+class AggregateRequest(BaseModel):
+    urls: list[str]
+    title: str | None = None
+    asr: str = "auto"
+    concurrency: int = 3
+
+
+class AggregateResponse(BaseModel):
+    title: str
+    video_count: int
+    markdown: str
+    video_titles: list[str] = []
+
+
+@app.post("/aggregate", response_model=AggregateResponse)
+def aggregate(req: AggregateRequest):
+    """跨视频聚合: 接收多个 URL, 并发分析, LLM 生成综述 markdown
+
+    用法: POST /aggregate {"urls": ["url1", "url2", ...], "title": "可选"}
+    """
+    if not req.urls:
+        raise HTTPException(400, "urls 不能为空")
+    if len(req.urls) > 10:
+        raise HTTPException(400, "urls 最多 10 个 (避免 token 超限)")
+    agent = get_agent()
+    from src.aggregator import Aggregator
+    agg = Aggregator()
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    results = []
+    with ThreadPoolExecutor(max_workers=max(1, min(req.concurrency, 5))) as pool:
+        def _analyze(url):
+            r = agent.analyze(url, summarize=True)
+            return url, r
+        futures = {pool.submit(_analyze, url): url for url in req.urls}
+        for fut in as_completed(futures):
+            url, r = fut.result()
+            if r.analysis:
+                results.append(r.analysis)
+    if not results:
+        raise HTTPException(422, "所有 URL 分析失败")
+    data = agg.aggregate(results)
+    if req.title:
+        data["title"] = req.title
+    md = agg.to_markdown(data)
+    return AggregateResponse(
+        title=data.get("title", "跨视频综述"),
+        video_count=len(results),
+        markdown=md,
+        video_titles=[r.title for r in results],
+    )
+
+
 class AnalyzeResponse(BaseModel):
     url: str
     platform: str

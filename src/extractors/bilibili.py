@@ -126,6 +126,45 @@ class BilibiliExtractor(BaseExtractor):
                     continue
         return []
 
+
+    def _download_via_official_api(self, url: str, bvid: str, cid: int) -> str:
+        """通过 B 站官方 playurl API 拿视频直链 + 下载到临时目录
+
+        绕过 yt-dlp B 站 412 风控. 匿名也能拿到低画质 (qn=16) 视频.
+        返回下载的 wav 文件路径 (已用 ffmpeg 转 wav).
+        """
+        import tempfile
+        r = self._client.get(
+            "https://api.bilibili.com/x/player/playurl",
+            params={"bvid": bvid, "cid": cid, "qn": 16, "fnval": 0, "fnver": 0, "fourk": 0}
+        )
+        r.raise_for_status()
+        j = r.json()
+        if j.get("code") != 0:
+            raise RuntimeError(f"B 站 playurl API 错误: {j.get('message')}")
+        durls = j.get("data", {}).get("durl", [])
+        if not durls:
+            raise RuntimeError("B 站 playurl API 没返回视频流")
+        video_url = durls[0]["url"]
+        # 下载到临时目录
+        tmp_dir = Path(tempfile.mkdtemp(prefix="bili_audio_"))
+        video_path = tmp_dir / "video.mp4"
+        with self._client.stream("GET", video_url, timeout=120, follow_redirects=True) as resp:
+            resp.raise_for_status()
+            with open(video_path, "wb") as f:
+                for chunk in resp.iter_bytes(8192):
+                    f.write(chunk)
+        # 转 wav
+        wav_path = tmp_dir / "audio.wav"
+        import subprocess as _sp
+        rr = _sp.run(
+            ["ffmpeg", "-y", "-i", str(video_path), "-vn", "-ac", "1", "-ar", "16000", str(wav_path)],
+            capture_output=True, text=True, timeout=120
+        )
+        if rr.returncode != 0 or not wav_path.exists():
+            raise RuntimeError(f"ffmpeg 转 wav 失败: {(rr.stderr or '')[:200]}")
+        return str(wav_path)
+
     @staticmethod
     def _parse_vtt_or_srt(text: str) -> list[TranscriptSegment]:
         """极简 VTT/SRT 解析 (复用 youtube.py 的实现)"""
@@ -158,9 +197,15 @@ class BilibiliExtractor(BaseExtractor):
                 segments = self._get_subtitle_via_ytdlp(url, raw_vid)
                 source = "subtitle-ytdlp"
             if not segments and self.transcriber and prefer_transcribe:
-                # 3) 音频转录 fallback
-                segments = self.transcriber.transcribe(url, raw_vid)
-                source = "transcribed"
+                # 3) 音频转录 fallback: 优先用官方 API 下载 (绕 yt-dlp 412)
+                try:
+                    wav_path = self._download_via_official_api(url, raw_vid, info["cid"])
+                    segments = self.transcriber.transcribe(wav_path, raw_vid)
+                    source = "transcribed-official-api"
+                except Exception as e:
+                    # 退化: yt-dlp + transcriber
+                    segments = self.transcriber.transcribe(url, raw_vid)
+                    source = "transcribed"
             if not segments:
                 return ExtractionResult(
                     meta=meta,

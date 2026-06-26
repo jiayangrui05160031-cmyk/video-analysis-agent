@@ -1,16 +1,16 @@
-from __future__ import annotations
-from dotenv import load_dotenv
-load_dotenv()
-from dotenv import load_dotenv
-load_dotenv()
 """video-analysis-agent CLI - click 命令入口"""
+from __future__ import annotations
 import sys
 import re
+import json as _json
 from pathlib import Path
 import click
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
+from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeElapsedColumn
+from dotenv import load_dotenv
+load_dotenv()
 from src.agent.orchestrator import VideoAnalysisAgent
 from src.storage import Storage
 
@@ -34,26 +34,25 @@ def main():
 @click.option("--translate-to", default=None, help="翻译字幕到目标语言 (en/zh/ja/...), 需 LLM key")
 @click.option("--bilingual/--no-bilingual", default=False, help="双语字幕 (原文 + 翻译)")
 @click.option("--no-cache", is_flag=True, help="禁用缓存")
-def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str, keyframes: int, translate_to: str | None, bilingual: bool, no_cache: bool):
+@click.option("--rule-chapters", is_flag=True, help="用规则检测章节 (不依赖 LLM, 快)")
+def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format: str, asr: str, keyframes: int, translate_to: str | None, bilingual: bool, no_cache: bool, rule_chapters: bool):
     """分析一个视频链接"""
     console.print(Panel.fit(f"[bold cyan]video-analysis-agent[/]\n{url}", title="开始分析"))
     agent = VideoAnalysisAgent(enable_transcribe=not no_transcribe, asr=asr)
     storage = Storage() if not no_cache else None
-
-    # 缓存命中检查
     if storage:
         cached = storage.get_cached(url)
         if cached:
             console.print("[dim]缓存命中,跳过分析[/]")
-            if format in ("srt", "vtt"):
-                content_out = cached.get("transcript_" + format, "")
-            elif format == "json":
-                import json as _json
-                content_out = _json.dumps(cached, ensure_ascii=False, indent=2)
-            elif format == "md":
-                content_out = cached.get("markdown", "")
-            else:
+            fmt = "raw" if raw else format
+            if fmt == "raw":
                 content_out = cached.get("raw_transcript", "")
+            elif fmt in ("srt", "vtt"):
+                content_out = cached.get("transcript_" + fmt, "")
+            elif fmt == "json":
+                content_out = _json.dumps(cached, ensure_ascii=False, indent=2)
+            else:
+                content_out = cached.get("markdown", "")
             if output:
                 Path(output).write_text(content_out, encoding="utf-8")
                 console.print(f"[green]OK 缓存 ({fmt}): {output}[/]", markup=False)
@@ -65,20 +64,15 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
         console.print(f"[dim]检测到平台: {platform}[/]")
     else:
         console.print(f"[yellow]未识别平台, 尝试通用流程[/]")
-
-    result = agent.analyze(url, summarize=not raw, keyframes=keyframes)
+    result = agent.analyze(url, summarize=not raw, keyframes=keyframes, use_rule_chapters=rule_chapters)
     if result.extraction.meta is None:
-        console.print(f"[red]{result.error}[/]")
-        sys.exit(1)
+        console.print(f"[red]{result.error}[/]"); sys.exit(1)
     if result.error and not result.extraction.has_transcript:
-        console.print(f"[red]提取失败: {result.error}[/]")
-        sys.exit(1)
+        console.print(f"[red]提取失败: {result.error}[/]"); sys.exit(1)
     if result.extraction.error and result.extraction.has_transcript:
         console.print(f"[yellow]警告: {result.extraction.error}[/]")
-
     console.print(f"[green]OK 转录来源: {result.extraction.transcript_source}[/]")
     console.print(f"[green]OK 段落数: {len(result.extraction.segments)}[/]")
-
     fmt = "raw" if raw else format
     if fmt == "raw":
         content_out = result.extraction.raw_transcript
@@ -87,7 +81,6 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
     elif fmt == "vtt":
         content_out = result.extraction.to_vtt()
     elif fmt == "json":
-        import json as _json
         content_out = _json.dumps({
             "meta": result.extraction.meta.__dict__,
             "segments": [{"text": s.text, "start": s.start, "duration": s.duration} for s in result.extraction.segments],
@@ -98,8 +91,6 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
         content_out = result.analysis.to_markdown()
     else:
         content_out = result.extraction.raw_transcript
-
-    # 翻译
     if translate_to:
         from src.llm.translator import Translator
         translator = Translator(target_lang=translate_to)
@@ -113,15 +104,13 @@ def analyze(url: str, no_transcribe: bool, output: str | None, raw: bool, format
                 content_out = "\n\n".join(f"[{r['index']:03d}]\n{r['original']}\n{r['translated']}" for r in results)
             else:
                 content_out = "\n".join(f"[{r['index']:03d}] {r['translated']}" for r in results)
-        bilingual_tag = " (双语)" if bilingual else ""; console.print(f"[green]OK 翻译到 {translate_to}{bilingual_tag}[/]", markup=False)
-
+        bilingual_tag = " (双语)" if bilingual else ""
+        console.print(f"[green]OK 翻译到 {translate_to}{bilingual_tag}[/]", markup=False)
     if output:
         Path(output).write_text(content_out, encoding="utf-8")
         console.print(f"[green]OK 已保存 ({fmt}): {output}[/]", markup=False, highlight=False)
     else:
         console.print(content_out[:5000] + ("..." if len(content_out) > 5000 else ""))
-
-    # 写缓存 + history
     if storage:
         try:
             storage.set_cached(url, {
@@ -148,8 +137,7 @@ def platforms(url: str):
     click.echo(p or "未识别")
 
 
-def _probe(name: str, cmd: list[str], timeout: int = 10) -> tuple[str, str]:
-    """真实跑命令探测 (从 Agent-Reach probe_command 学)"""
+def _probe(name: str, cmd: list, timeout: int = 10) -> tuple:
     import shutil
     import subprocess as _sp
     path = shutil.which(cmd[0])
@@ -174,8 +162,7 @@ def doctor():
     probes = [("ffmpeg", ["ffmpeg", "-version"]), ("ffprobe", ["ffprobe", "-version"]), ("yt-dlp", ["yt-dlp", "--version"])]
     for name, cmd in probes:
         status, msg = _probe(name, cmd)
-        icon = {"ok": "[green]OK[/]", "missing": "[red]missing[/]", "broken": "[red]broken[/]",
-                "timeout": "[yellow]timeout[/]", "error": "[red]error[/]"}.get(status, "?")
+        icon = {"ok": "[green]OK[/]", "missing": "[red]missing[/]", "broken": "[red]broken[/]", "timeout": "[yellow]timeout[/]", "error": "[red]error[/]"}.get(status, "?")
         console.print(f"{icon} {name}: {msg}")
     cfg = load_llm_config()
     cfg_status = "已配置" if cfg.api_key != "mock" else "[yellow]未配置 (走 mock)[/]"
@@ -184,7 +171,7 @@ def doctor():
         console.print(f"    base_url: {cfg.base_url}")
         console.print(f"    model: {cfg.model}")
     try:
-        from faster_whisper import WhisperModel  # noqa
+        from faster_whisper import WhisperModel
         console.print("[green]OK[/] faster-whisper: 已安装")
     except ImportError:
         console.print("[red]missing[/] faster-whisper: 未安装")
@@ -207,7 +194,8 @@ def doctor():
 @click.option("--once", is_flag=True, help="只跑一轮就退出")
 def watch(feed: str, interval: int, once: bool):
     """订阅 feed 文件, 定期重新分析 URL, 转录变化时输出告警"""
-    import time, signal
+    import time
+    import signal
     from rich.table import Table
     feed_path = Path(feed)
     agent = VideoAnalysisAgent(enable_transcribe=False)
@@ -217,7 +205,7 @@ def watch(feed: str, interval: int, once: bool):
         console.print("\n[yellow]退出 watch[/]")
         stop["flag"] = True
     signal.signal(signal.SIGINT, _stop)
-    last_seen: dict[str, int] = {}
+    last_seen = {}
 
     def _scan_once() -> int:
         if not feed_path.exists():
@@ -255,8 +243,7 @@ def watch(feed: str, interval: int, once: bool):
     while not stop["flag"]:
         try:
             time.sleep(interval)
-            if stop["flag"]:
-                break
+            if stop["flag"]: break
             _scan_once()
         except Exception as e:
             console.print(f"[red]scan error: {e}[/]")
@@ -268,22 +255,23 @@ def watch(feed: str, interval: int, once: bool):
 @click.option("--output-dir", "-o", default="data/batch", help="输出目录")
 @click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR")
 @click.option("--continue-on-error/--stop-on-error", default=True, help="遇错继续 or 终止")
-def batch(batch_file: str, format: str, output_dir: str, asr: str, continue_on_error: bool):
+@click.option("--concurrency", "-j", default=3, help="并发数 (1-5, 避免触发平台风控)")
+def batch(batch_file: str, format: str, output_dir: str, asr: str, continue_on_error: bool, concurrency: int):
     """从文件批量分析 URL (每行一个 URL, # 开头是注释)"""
-    import json as _json
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     file_path = Path(batch_file)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     lines = [l.strip() for l in file_path.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
-    console.print(Panel.fit(f"[bold cyan]批量分析 {len(lines)} 个 URL[/]", title="batch"))
+    console.print(Panel.fit(f"[bold cyan]批量分析 {len(lines)} 个 URL[/] (并发 {concurrency})", title="batch"))
     agent = VideoAnalysisAgent(enable_transcribe=(asr != "mock"), asr=asr)
     results = []
 
-    def _process(url: str) -> tuple[str, str]:
+    def _process(url: str):
         try:
             r = agent.analyze(url, summarize=(format == "md"))
             if not r.extraction.meta:
-                return (url, f"FAILED: {r.error}")
+                return url, f"FAILED: {r.error}"
             if format == "md" and r.analysis:
                 content = r.analysis.to_markdown()
             elif format == "srt":
@@ -298,26 +286,115 @@ def batch(batch_file: str, format: str, output_dir: str, asr: str, continue_on_e
                 }, ensure_ascii=False, indent=2)
             else:
                 content = r.extraction.raw_transcript
-            safe_id = re.sub(r'[\\/:*?"<>|]', "_", r.extraction.meta.video_id)[:60]
+            safe_id = re.sub(r"[\\/:*?\"<>|]", "_", r.extraction.meta.video_id)[:60]
             out_file = out_dir / f"{r.extraction.meta.platform}_{safe_id}.{format}"
             out_file.write_text(content, encoding="utf-8")
-            return (url, f"OK [{len(r.extraction.segments)} 段] -> {out_file.name}")
+            return url, f"OK [{len(r.extraction.segments)} 段] -> {out_file.name}"
         except Exception as e:
-            return (url, f"ERROR: {type(e).__name__}: {e}")
+            return url, f"ERROR: {type(e).__name__}: {e}"
 
-    for i, url in enumerate(lines, 1):
-        console.print(f"[dim][{i}/{len(lines)}][/] {url}")
-        status, msg = _process(url)
-        results.append((url, msg))
-        icon = "[green]OK[/]" if msg.startswith("OK") else "[red]FAIL[/]"
-        console.print(f"  {icon} {msg}")
-        if not msg.startswith("OK") and not msg.startswith("FAILED") and not continue_on_error:
-            break
-
+    concurrency = max(1, min(concurrency, 5))
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
+                  BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                  TimeElapsedColumn(), console=console) as progress:
+        task = progress.add_task("批量分析中", total=len(lines))
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = {pool.submit(_process, url): url for url in lines}
+            for fut in as_completed(futures):
+                url = futures[fut]
+                _, msg = fut.result()
+                results.append((url, msg))
+                progress.update(task, advance=1)
+                if not msg.startswith("OK") and not continue_on_error:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    break
     ok = sum(1 for _, m in results if m.startswith("OK"))
     fail = len(results) - ok
     console.print(f"\n[bold]汇总[/]: {ok} 成功 / {fail} 失败 / 总 {len(lines)}")
     console.print(f"[dim]输出目录: {out_dir}[/]")
+
+
+def _parse_md_back_to_results(text: str) -> list:
+    """简易反向解析 md → AnalysisResult"""
+    from src.models.video import AnalysisResult
+    r = AnalysisResult(
+        url="", platform="", title="", author="", duration_seconds=0,
+        overall_summary="", transcript_source="cached"
+    )
+    m = re.search(r"^# (.+)$", text, re.M)
+    if m: r.title = m.group(1).strip()
+    m = re.search(r"\*\*平台\*\*:\s*(\S+)", text)
+    if m: r.platform = m.group(1).strip()
+    m = re.search(r"\*\*作者\*\*:\s*(.+?)(?:\s*\||\s*\n)", text)
+    if m: r.author = m.group(1).strip()
+    m = re.search(r"\*\*时长\*\*:\s*([\d:hms]+)", text)
+    if m:
+        parts = m.group(1).split(":")
+        try:
+            nums = [int(p) for p in parts]
+            r.duration_seconds = nums[-1] if len(nums) == 1 else (nums[-2] * 60 + nums[-1]) if len(nums) == 2 else (nums[-3] * 3600 + nums[-2] * 60 + nums[-1])
+        except Exception: pass
+    m = re.search(r"\*\*链接\*\*:\s*(.+)", text)
+    if m: r.url = m.group(1).strip()
+    m = re.search(r"## 总体摘要\s*\n(.+?)(?:\n## |\Z)", text, re.DOTALL)
+    if m: r.overall_summary = m.group(1).strip()
+    m = re.search(r"主题标签\]\*:\s*(.+?)(?:\n|$)", text)
+    if m: r.topics = [t.strip().lstrip("#") for t in m.group(1).split(",") if t.strip()]
+    return [r]
+
+
+@main.command()
+@click.argument("inputs", nargs=-1, required=True)
+@click.option("--output", "-o", default="data/aggregate/summary.md", help="综述输出路径")
+@click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR")
+@click.option("--concurrency", "-j", default=3, help="并发数 (1-5)")
+@click.option("--title", default=None, help="综述标题")
+def aggregate(inputs, output, asr, concurrency, title):
+    """跨视频聚合: 输入多个 URL/或 .md 文件, 生成综述 markdown"""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from src.aggregator import Aggregator
+    urls = [x for x in inputs if x.startswith("http")]
+    md_files = [x for x in inputs if x.endswith(".md")]
+    console.print(Panel.fit(f"[bold cyan]跨视频聚合[/]\nURLs: {len(urls)} | 已有 md: {len(md_files)}", title="aggregate"))
+    results = []
+    for f in md_files:
+        try:
+            results.extend(_parse_md_back_to_results(Path(f).read_text(encoding="utf-8")))
+            console.print(f"[green]OK 加载[/] {f}")
+        except Exception as e:
+            console.print(f"[red]加载失败 {f}: {e}[/]")
+    if urls:
+        agent = VideoAnalysisAgent(enable_transcribe=(asr != "mock"), asr=asr)
+        def _analyze(url):
+            r = agent.analyze(url, summarize=True)
+            return url, r
+        with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
+                      BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                      TimeElapsedColumn(), console=console) as progress:
+            task = progress.add_task("分析 URL", total=len(urls))
+            with ThreadPoolExecutor(max_workers=max(1, min(concurrency, 5))) as pool:
+                futures = {pool.submit(_analyze, url): url for url in urls}
+                for fut in as_completed(futures):
+                    url, r = fut.result()
+                    if r.analysis:
+                        results.append(r.analysis)
+                        console.print(f"[green]OK[/] {url}")
+                    else:
+                        console.print(f"[red]FAIL[/] {url}: {r.error}")
+                    progress.update(task, advance=1)
+    if not results:
+        console.print("[red]没有可用结果[/]"); sys.exit(1)
+    console.print(f"[dim]LLM 聚合 {len(results)} 个视频...[/]")
+    agg = Aggregator()
+    data = agg.aggregate(results)
+    if title:
+        data["title"] = title
+    md = agg.to_markdown(data)
+    out = Path(output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(md, encoding="utf-8")
+    console.print(f"[green]OK 综述已保存: {output}[/] ({len(md)} chars)")
+    console.print(f"[dim]视频数: {len(results)} | 章节: {sum(len(r.chapters) for r in results)} | 要点: {sum(len(r.key_points) for r in results)}[/]")
 
 
 if __name__ == "__main__":

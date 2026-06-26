@@ -49,7 +49,8 @@ class VideoAnalysisAgent:
                 return MockTranscriber()
         return None
 
-    def analyze(self, url: str, summarize: bool = True, keyframes: int = 0) -> PipelineResult:
+    def analyze(self, url: str, summarize: bool = True, keyframes: int = 0,
+                use_rule_chapters: bool = False) -> PipelineResult:
         extractor = self.dispatcher.get_extractor(url)
         if not extractor:
             return PipelineResult(
@@ -76,6 +77,12 @@ class VideoAnalysisAgent:
             analysis = self.summarizer.summarize(extraction)
             if extraction.keyframes:
                 analysis.keyframes = extraction.keyframes
+            # 规则 chapter 检测 (无 LLM, 覆盖)
+            if use_rule_chapters:
+                from src.extractors.chapter_detector import detect_chapters_rule_based
+                rule_chapters = detect_chapters_rule_based(extraction.segments)
+                if rule_chapters:
+                    analysis.chapters = [Chapter(**c) for c in rule_chapters]
         except Exception as e:
             return PipelineResult(extraction=extraction, analysis=None, error=f"LLM 失败: {e}")
         return PipelineResult(extraction=extraction, analysis=analysis, error=None)
