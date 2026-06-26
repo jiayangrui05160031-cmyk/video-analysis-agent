@@ -397,5 +397,46 @@ def aggregate(inputs, output, asr, concurrency, title):
     console.print(f"[dim]视频数: {len(results)} | 章节: {sum(len(r.chapters) for r in results)} | 要点: {sum(len(r.key_points) for r in results)}[/]")
 
 
+@main.command()
+@click.argument("keyword")
+@click.option("--top-k", "-k", default=5, help="返回 top K 视频")
+@click.option("--platforms", "-p", default="youtube,bilibili", help="平台列表 (逗号分隔)")
+@click.option("--output", "-o", default=None, help="保存 URL 列表到文件 (一行一个)")
+@click.option("--json", "as_json", is_flag=True, help="输出 JSON 格式")
+def discover(keyword, top_k, platforms, output, as_json):
+    """关键词自动发现相关视频 (按 view_count + 字幕评分排序)
+
+    用法:
+      video-agent discover "李永乐 物理"
+      video-agent discover "Transformer 论文" --top-k 10 -o urls.txt
+    """
+    from src.extractors.discover import Discoverer
+    from rich.table import Table
+    d = Discoverer()
+    plats = [p.strip() for p in platforms.split(",")]
+    candidates = d.search(keyword, top_k=top_k, platforms=plats)
+    if not candidates:
+        console.print(f"[red]没找到相关视频 (关键词: {keyword})[/]")
+        sys.exit(1)
+    if as_json:
+        console.print(d.to_json(candidates))
+    else:
+        table = Table(title=f"关键词: {keyword} (top {len(candidates)})", show_header=True)
+        table.add_column("#"); table.add_column("平台"); table.add_column("标题")
+        table.add_column("作者"); table.add_column("时长"); table.add_column("播放")
+        table.add_column("字幕"); table.add_column("评分")
+        for i, c in enumerate(candidates, 1):
+            m, s = divmod(int(c.duration or 0), 60)
+            table.add_row(str(i), c.platform, c.title[:40], c.author[:15],
+                          f"{m}:{s:02d}" if m < 60 else f"{m // 60}:{m % 60:02d}:{s:02d}",
+                          f"{c.view_count // 1000}k" if c.view_count >= 1000 else str(c.view_count),
+                          "[green]有[/]" if c.has_subtitles else "[dim]无[/]",
+                          f"{c.score:.0f}")
+        console.print(table)
+    if output:
+        Path(output).write_text("\n".join(c.url for c in candidates), encoding="utf-8")
+        console.print(f"[green]OK URL 列表已保存: {output}[/] ({len(candidates)} 条)")
+
+
 if __name__ == "__main__":
     main()
