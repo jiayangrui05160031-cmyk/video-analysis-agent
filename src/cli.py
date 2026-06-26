@@ -524,6 +524,145 @@ def e2e(keyword, top_k, title, output, concurrency, asr):
 
 
 @main.command()
+@click.argument("mid_or_url_or_name")
+@click.option("--limit", "-n", default=10, help="取前 N 个视频 (按播放数)")
+@click.option("--output", "-o", default="data/bili_user", help="输出目录")
+@click.option("--concurrency", "-j", default=3, help="并发数")
+@click.option("--asr", default="local", type=click.Choice(["auto", "local", "openai-api", "mock"]))
+@click.option("--aggregate/--no-aggregate", default=True)
+def bili_user(mid_or_url_or_name, limit, output, concurrency, asr, aggregate):
+    """B 站 UP 主主页视频批量分析
+
+    用法:
+      video-agent bili-user 15696074          # 李沐AIspace
+      video-agent bili-user https://space.bilibili.com/15696074
+      video-agent bili-user "罗翔说刑法"        # 按名字搜
+    """
+    from src.extractors.bilibili import BilibiliExtractor
+    from src.aggregator import Aggregator
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    ex = BilibiliExtractor()
+    console.print(f"[bold cyan][1/3][/] 拿 UP 主视频: {mid_or_url_or_name}")
+    videos = ex.get_user_videos(mid_or_url_or_name, limit=limit)
+    if not videos:
+        console.print(f"[red]没找到该 UP 主的视频[/]"); sys.exit(1)
+    console.print(f"[green]OK[/] 找到 {len(videos)} 个视频")
+    table = Table(title=f"UP 主 {mid_or_url_or_name} (top {len(videos)})")
+    table.add_column("#"); table.add_column("标题"); table.add_column("播放")
+    table.add_column("时长")
+    for i, v in enumerate(videos, 1):
+        dur = v.get("duration_seconds", 0)
+        m, s = divmod(dur, 60)
+        table.add_row(str(i), v.get("title", "")[:40],
+                      f"{v.get('play', 0) // 1000}k",
+                      f"{m}:{s:02d}" if m < 60 else f"{m // 60}:{m % 60:02d}:{s:02d}")
+    console.print(table)
+    urls = [f"https://www.bilibili.com/video/{v['bvid']}" for v in videos if v.get("bvid")]
+    if not urls:
+        console.print("[red]没拿到有效 BV 号[/]"); sys.exit(1)
+
+    console.print(f"[bold cyan][2/3][/] 并发分析 {len(urls)} 视频")
+    agent = VideoAnalysisAgent(enable_transcribe=(asr != "mock"), asr=asr)
+    md_dir = out / "md"
+    md_dir.mkdir(exist_ok=True)
+    results = []
+
+    def _analyze(url):
+        try:
+            r = agent.analyze(url, summarize=True)
+            if r.analysis:
+                bv = url.split("/")[-1]
+                (md_dir / f"{bv}.md").write_text(r.analysis.to_markdown(), encoding="utf-8")
+                return r.analysis
+        except Exception as e:
+            console.print(f"[red]FAIL[/] {url}: {e}")
+        return None
+
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
+                  BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                  TimeElapsedColumn(), console=console) as progress:
+        task = progress.add_task("分析中", total=len(urls))
+        with ThreadPoolExecutor(max_workers=max(1, min(concurrency, 5))) as pool:
+            futures = {pool.submit(_analyze, u): u for u in urls}
+            for fut in as_completed(futures):
+                r = fut.result()
+                if r:
+                    results.append(r)
+                progress.update(task, advance=1)
+
+    if not results:
+        console.print("[red]没成功分析的视频[/]"); sys.exit(1)
+
+    if aggregate and len(results) > 1:
+        console.print(f"[bold cyan][3/3][/] 聚合综述 ({len(results)} 视频)")
+        agg = Aggregator()
+        data = agg.aggregate(results)
+        data["title"] = f"{mid_or_url_or_name} UP 主综述 ({len(results)} 视频)"
+        (out / "summary.md").write_text(agg.to_markdown(data), encoding="utf-8")
+        console.print(f"[green]OK 综述: {out / 'summary.md'}[/]")
+    console.print(f"[bold]完成![/] 输出: {out}")
+
+
+@main.command()
+@click.option("--limit", "-n", default=10, help="取前 N 个热门")
+@click.option("--output", "-o", default="data/bili_hot", help="输出目录")
+@click.option("--concurrency", "-j", default=3)
+@click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]))
+def bili_hot(limit, output, concurrency, asr):
+    """B 站全站热门视频批量分析 (无需登录)"""
+    from src.extractors.bilibili import BilibiliExtractor
+    from src.aggregator import Aggregator
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    ex = BilibiliExtractor()
+    console.print(f"[bold cyan][1/2][/] 拿 B 站热门 (top {limit})")
+    videos = ex.get_hot_videos(limit=limit)
+    if not videos:
+        console.print(f"[red]拿不到热门 (可能被风控)[/]"); sys.exit(1)
+    for i, v in enumerate(videos, 1):
+        console.print(f"  [{i}] {v.get('title', '')[:50]} ({v.get('play', 0) // 1000}k 播放)")
+    urls = [f"https://www.bilibili.com/video/{v['bvid']}" for v in videos if v.get("bvid")]
+
+    console.print(f"[bold cyan][2/2][/] 并发分析 {len(urls)} 视频")
+    agent = VideoAnalysisAgent(enable_transcribe=(asr != "mock"), asr=asr)
+    md_dir = out / "md"
+    md_dir.mkdir(exist_ok=True)
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    results = []
+
+    def _analyze(url):
+        try:
+            r = agent.analyze(url, summarize=True)
+            if r.analysis:
+                bv = url.split("/")[-1]
+                (md_dir / f"{bv}.md").write_text(r.analysis.to_markdown(), encoding="utf-8")
+                return r.analysis
+        except Exception as e:
+            console.print(f"[red]FAIL[/] {url}: {e}")
+        return None
+
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
+                  BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                  TimeElapsedColumn(), console=console) as progress:
+        task = progress.add_task("分析中", total=len(urls))
+        with ThreadPoolExecutor(max_workers=max(1, min(concurrency, 5))) as pool:
+            futures = {pool.submit(_analyze, u): u for u in urls}
+            for fut in as_completed(futures):
+                r = fut.result()
+                if r:
+                    results.append(r)
+                progress.update(task, advance=1)
+
+    if not results:
+        console.print("[red]没成功分析的[/]"); sys.exit(1)
+    agg = Aggregator()
+    data = agg.aggregate(results)
+    data["title"] = f"B 站热门综述 ({len(results)} 视频)"
+    (out / "summary.md").write_text(agg.to_markdown(data), encoding="utf-8")
+    console.print(f"[green]OK 综述: {out / 'summary.md'}[/]")
+@main.command()
 @click.argument("bv_or_url")
 @click.option("--output", "-o", default="data/bili_series", help="输出目录")
 @click.option("--concurrency", "-j", default=3, help="并发数")

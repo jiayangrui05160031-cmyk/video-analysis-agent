@@ -298,3 +298,102 @@ class BilibiliExtractor(BaseExtractor):
         except Exception as e:
             print(f"[warn] get_series_videos: {e}")
         return all_arcs
+    def get_user_videos(self, mid_or_url: str, limit: int = 30) -> list[dict]:
+        """B 站 UP 主主页视频列表
+
+        mid: B 站 UID (数字)
+        url: https://space.bilibili.com/<mid>/...
+        返回 [{bvid, title, duration, play, ...}] 按播放数排序
+        """
+        # 解析 mid
+        if mid_or_url.startswith("http"):
+            m = re.search(r"/(\d+)", mid_or_url)
+            if not m:
+                return []
+            mid = int(m.group(1))
+        elif mid_or_url.isdigit():
+            mid = int(mid_or_url)
+        else:
+            # 搜 UP 主名拿 mid (web API, 经常被风控)
+            try:
+                r = self._client.get(
+                    "https://api.bilibili.com/x/web-interface/search/type",
+                    params={"search_type": "bili_user", "keyword": mid_or_url, "page": 1}
+                )
+                j = r.json()
+                results = (j.get("data") or {}).get("result") or []
+                if not results:
+                    print(f"[warn] B 站 search API 没找到 '{mid_or_url}', 试试 mid 或完整 URL")
+                    return []
+                mid = results[0].get("mid", 0)
+                if not mid:
+                    return []
+            except Exception as e:
+                print(f"[warn] UP 主搜索失败 (风控?): {e}")
+                return []
+        # 拿 UP 主投稿列表
+        videos = []
+        page = 1
+        while len(videos) < limit:
+            r = self._client.get(
+                "https://api.bilibili.com/x/space/wbi/arc/search",
+                params={"mid": mid, "pn": page, "ps": 30, "order": "click", "tid": 0}
+            )
+            j = r.json()
+            if j.get("code") != 0:
+                # 退回非 wbi (旧 API)
+                r2 = self._client.get(
+                    "https://api.bilibili.com/x/space/arc/search",
+                    params={"mid": mid, "pn": page, "ps": 30, "order": "click", "tid": 0}
+                )
+                j = r2.json()
+                if j.get("code") != 0:
+                    break
+            lst = (j.get("data") or {}).get("list", {}).get("vlist", [])
+            if not lst:
+                break
+            for v in lst:
+                videos.append({
+                    "bvid": v.get("bvid", ""),
+                    "title": re.sub(r"<[^>]+>", "", v.get("title", "")),
+                    "author": v.get("author", ""),
+                    "duration": v.get("length", "00:00"),
+                    "play": v.get("play", 0),
+                    "duration_seconds": self._parse_duration(v.get("length", "00:00")),
+                })
+                if len(videos) >= limit:
+                    break
+            if len(lst) < 30:
+                break
+            page += 1
+        return videos
+
+    @staticmethod
+    def _parse_duration(s: str) -> int:
+        """'12:34' → 754 秒"""
+        try:
+            parts = s.split(":")
+            return sum(int(p) * (60 ** (len(parts) - 1 - i)) for i, p in enumerate(parts))
+        except Exception:
+            return 0
+
+    def get_hot_videos(self, limit: int = 20) -> list[dict]:
+        """B 站热门视频列表 (无需登录)
+
+        返回 [{bvid, title, author, duration, play, score, ...}]
+        """
+        r = self._client.get("https://api.bilibili.com/x/web-interface/ranking/v2",
+                              params={"rid": 0, "type": "all"})
+        items = (r.json().get("data", {}).get("list") or [])
+        videos = []
+        for it in items[:limit]:
+            videos.append({
+                "bvid": it.get("bvid", ""),
+                "title": re.sub(r"<[^>]+>", "", it.get("title", ""))[:80],
+                "author": it.get("owner", {}).get("name", ""),
+                "duration": it.get("duration", 0),
+                "play": it.get("stat", {}).get("view", 0),
+                "score": it.get("score", 0),
+            })
+        return videos
+
