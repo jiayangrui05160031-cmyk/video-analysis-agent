@@ -438,5 +438,87 @@ def discover(keyword, top_k, platforms, output, as_json):
         console.print(f"[green]OK URL 列表已保存: {output}[/] ({len(candidates)} 条)")
 
 
+
+
+
+@main.command()
+@click.argument("keyword")
+@click.option("--top-k", default=5, help="发现 top K 视频")
+@click.option("--title", default=None, help="综述标题 (默认 '关键词综述')")
+@click.option("--output", "-o", default="data/e2e", help="输出目录")
+@click.option("--concurrency", "-j", default=3, help="并发数")
+@click.option("--asr", default="auto", type=click.Choice(["auto", "local", "openai-api", "mock"]), help="ASR")
+def e2e(keyword, top_k, title, output, concurrency, asr):
+    """一条龙: discover → batch → aggregate, 输出综述 markdown
+
+    用法:
+      video-agent e2e "李永乐 物理" --top-k 5
+      video-agent e2e "Transformer 论文" --top-k 10 --title "Transformer 综述"
+    """
+    from src.extractors.discover import Discoverer
+    from src.aggregator import Aggregator
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+
+    # 1. 发现
+    console.print(f"[bold cyan][1/3][/] 发现: {keyword}")
+    d = Discoverer()
+    candidates = d.search(keyword, top_k=top_k, platforms=["youtube", "bilibili"])
+    if not candidates:
+        console.print(f"[red]没找到视频[/]"); sys.exit(1)
+    urls = [c.url for c in candidates]
+    (out / "urls.txt").write_text("\n".join(urls), encoding="utf-8")
+    console.print(f"[green]OK[/] 发现 {len(urls)} 个视频 → {out / 'urls.txt'}")
+
+    # 2. 并发 batch
+    console.print(f"[bold cyan][2/3][/] 并发分析 (并发 {concurrency})")
+    md_dir = out / "md"
+    md_dir.mkdir(exist_ok=True)
+    agent = VideoAnalysisAgent(enable_transcribe=(asr != "mock"), asr=asr)
+
+    def _analyze(url):
+        try:
+            r = agent.analyze(url, summarize=True)
+            if r.analysis:
+                safe = re.sub(r"[\\/:*?\"<>|]", "_", r.extraction.meta.video_id)[:60]
+                (md_dir / f"{r.extraction.meta.platform}_{safe}.md").write_text(
+                    r.analysis.to_markdown(), encoding="utf-8")
+                return True
+        except Exception as e:
+            console.print(f"[red]FAIL[/] {url}: {e}")
+        return False
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
+                  BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                  TimeElapsedColumn(), console=console) as progress:
+        task = progress.add_task("分析中", total=len(urls))
+        with ThreadPoolExecutor(max_workers=max(1, min(concurrency, 5))) as pool:
+            futures = {pool.submit(_analyze, u): u for u in urls}
+            for fut in as_completed(futures):
+                fut.result()
+                progress.update(task, advance=1)
+
+    # 3. aggregate
+    console.print(f"[bold cyan][3/3][/] 聚合综述")
+    md_files = sorted(md_dir.glob("*.md"))
+    if not md_files:
+        console.print(f"[red]没成功分析的 .md, 跳过聚合[/]"); sys.exit(1)
+    results = []
+    for f in md_files:
+        results.extend(_parse_md_back_to_results(f.read_text(encoding="utf-8")))
+    agg = Aggregator()
+    data = agg.aggregate(results)
+    if title:
+        data["title"] = title
+    else:
+        data["title"] = f"{keyword} 综述 ({len(results)} 视频)"
+    md = agg.to_markdown(data)
+    summary_path = out / "summary.md"
+    summary_path.write_text(md, encoding="utf-8")
+    console.print(f"[green]OK 综述已保存: {summary_path}[/] ({len(md)} chars, {len(results)} 视频)")
+    console.print(f"[bold]完成![/] 整个流程跑完, 综述在 [cyan]{summary_path}[/]")
+
+
 if __name__ == "__main__":
     main()
