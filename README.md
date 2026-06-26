@@ -93,15 +93,17 @@ platforms      URL
 doctor         # 环境 + LLM + 网络探测
 ```
 
-## 6 个 Web 端点
+## 7 个 Web 端点
 
 ```
-POST /analyze    {url}            → 完整 analysis + markdown
-POST /aggregate  {urls: [...]}   → 综述 markdown
-POST /ask        {url, question} → 追问回答
+POST /analyze     {url}            → 完整 analysis + markdown
+POST /aggregate   {urls: [...]}   → 综述 markdown
+POST /ask         {url, question} → 追问回答
+POST /platforms   {url}            → 检测平台 (youtube/bilibili/douyin/未识别)
+POST /translate   {url, target_lang} → 翻译后字幕下载
 GET  /transcript/{id}.{srt|vtt|json}  → 下载字幕
 GET  /history                       → SQLite 历史
-GET  /docs / /                       → Swagger UI / HTML UI
+GET  /docs / /                      → Swagger UI / HTML UI
 ```
 
 ---

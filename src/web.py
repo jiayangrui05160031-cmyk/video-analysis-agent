@@ -107,6 +107,14 @@ def health():
     return {"status": "ok"}
 
 
+@app.post("/platforms")
+def platforms_endpoint(req: AnalyzeRequest):
+    """检测 URL 属于哪个平台 (CLI platforms 命令的 Web 版)"""
+    agent = get_agent()
+    p = agent.dispatcher.detect_platform(req.url)
+    return {"url": req.url, "platform": p or "未识别"}
+
+
 @app.get("/history")
 def list_history(limit: int = 20):
     """历史分析列表"""
