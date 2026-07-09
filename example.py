@@ -1,4 +1,4 @@
-"\"\"\"video-analysis-agent 多场景示例 - 复制粘贴即可运行"\"\"\"
+"""video-analysis-agent 多场景示例 - 复制粘贴即可运行"""
 from pathlib import Path
 from src.agent.orchestrator import VideoAnalysisAgent
 

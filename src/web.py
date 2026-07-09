@@ -1,11 +1,11 @@
 from __future__ import annotations
 from pathlib import Path
-from dotenv import load_dotenv
-load_dotenv()
-from fastapi import FastAPI, HTTPException, Response
+from typing import Any
+from fastapi import FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from src.agent.orchestrator import VideoAnalysisAgent
+from src.jobs import JobManager, JobStatus
 
 app = FastAPI(title="video-analysis-agent", version="0.1.0")
 app.add_middleware(
@@ -31,7 +31,7 @@ def get_agent() -> VideoAnalysisAgent:
 
 
 class AnalyzeRequest(BaseModel):
-    url: str
+    url: str = Field(min_length=1, max_length=2048)
     raw_only: bool = False
 
 
@@ -46,7 +46,7 @@ class AggregateResponse(BaseModel):
     title: str
     video_count: int
     markdown: str
-    video_titles: list[str] = []
+    video_titles: list[str] = Field(default_factory=list)
 
 
 @app.post("/aggregate", response_model=AggregateResponse)
@@ -95,11 +95,84 @@ class AnalyzeResponse(BaseModel):
     duration_seconds: int
     transcript_source: str
     overall_summary: str = ""
-    topics: list[str] = []
-    chapters: list[dict] = []
-    key_points: list[dict] = []
+    topics: list[str] = Field(default_factory=list)
+    chapters: list[dict] = Field(default_factory=list)
+    key_points: list[dict] = Field(default_factory=list)
     error: str | None = None
     markdown: str = ""
+
+
+class JobCreated(BaseModel):
+    id: str
+    status: JobStatus
+    status_url: str
+
+
+class JobResponse(BaseModel):
+    id: str
+    status: JobStatus
+    request: dict[str, Any]
+    created_at: str
+    updated_at: str
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+
+_job_manager = JobManager()
+
+
+def _analysis_payload(req: AnalyzeRequest) -> dict[str, Any]:
+    """Execute one analysis and return the same contract as POST /analyze."""
+    return analyze(req).model_dump()
+
+
+@app.post(
+    "/jobs",
+    response_model=JobCreated,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={429: {"description": "The in-memory queue is full"}},
+)
+def create_analysis_job(req: AnalyzeRequest, response: Response):
+    """Queue a video analysis and return immediately with a status URL."""
+    agent = get_agent()
+    if not agent.dispatcher.detect_platform(req.url):
+        raise HTTPException(400, "暂不支持该平台")
+    try:
+        job = _job_manager.submit(
+            req.model_dump(),
+            lambda: _analysis_payload(req),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    status_url = f"/jobs/{job['id']}"
+    response.headers["Location"] = status_url
+    return JobCreated(id=job["id"], status=job["status"], status_url=status_url)
+
+
+@app.get("/jobs", response_model=list[JobResponse])
+def list_analysis_jobs(
+    job_status: JobStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    return _job_manager.list(status=job_status, limit=limit)
+
+
+@app.get("/jobs/{job_id}", response_model=JobResponse)
+def get_analysis_job(job_id: str):
+    job = _job_manager.get(job_id)
+    if job is None:
+        raise HTTPException(404, "任务不存在")
+    return job
+
+
+@app.delete("/jobs/{job_id}", response_model=JobResponse)
+def cancel_analysis_job(job_id: str):
+    job = _job_manager.cancel(job_id)
+    if job is None:
+        raise HTTPException(404, "任务不存在")
+    if job["status"] == "running":
+        raise HTTPException(409, "任务已开始运行，无法安全取消")
+    return job
 
 
 @app.get("/health")

@@ -24,15 +24,12 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Run smoke tests
-        run: uv run python tests/test_smoke.py
-
-      - name: Run mock scenarios
-        run: uv run python tests/test_mock_scenarios.py
+      - name: Run offline test suite
+        run: uv run pytest -q
 
       - name: Lint
         run: |
-          uv run python -c "import ast; [ast.parse(open(p).read()) for p in __import__('pathlib').Path('src').rglob('*.py')]"
+          uv run python -c "import ast; from pathlib import Path; files=[*Path('src').rglob('*.py'), Path('example.py')]; [ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p)) for p in files]"
 
       - name: CLI doctor
         run: uv run video-agent doctor

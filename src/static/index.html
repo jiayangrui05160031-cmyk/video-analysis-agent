@@ -31,6 +31,12 @@ button:disabled { background: var(--border); cursor: not-allowed; }
 .keypoint:last-child { border-bottom: none; }
 .error { background: rgba(248,81,73,0.1); border-left: 3px solid var(--error); padding: 12px 16px; border-radius: 4px; color: var(--error); }
 .spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+.job-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.job-row:last-child { border-bottom: none; }
+.badge { border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; color: var(--muted); font-size: 12px; }
+.badge.succeeded { color: var(--success); }
+.badge.failed, .badge.cancelled { color: var(--error); }
+.badge.running { color: var(--accent); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .footer { text-align: center; color: var(--muted); margin-top: 32px; font-size: 12px; }
 .footer a { color: var(--accent); text-decoration: none; }
@@ -52,11 +58,17 @@ pre { background: var(--bg); padding: 12px; border-radius: 4px; overflow-x: auto
     <span class="platform">本地文件</span>
   </div>
   <div id="output"></div>
+  <div id="jobs-section" class="result" style="display:none"></div>
   <div id="history-section" style="margin-top: 32px;"></div>
-  <div class="footer"><a href="/docs" target="_blank">API 文档</a> · <a href="#" onclick="loadHistory(); return false;">历史记录</a></div>
+  <div class="footer"><a href="/docs" target="_blank">API 文档</a> · <a href="#" onclick="loadJobs(); return false;">任务中心</a> · <a href="#" onclick="loadHistory(); return false;">历史记录</a></div>
 </div>
 
 <script>
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[ch]);
+}
 async function loadHistory() {
   try {
     const r = await fetch("/history?limit=20");
@@ -69,38 +81,70 @@ async function loadHistory() {
           <div style="background: var(--surface); border: 1px solid var(--border);
                       border-radius: 6px; padding: 12px; margin: 8px 0;">
             <div style="font-size: 12px; color: var(--muted);">${new Date(it.created_at * 1000).toLocaleString('zh-CN')}</div>
-            <div style="margin: 4px 0;"><a href="${it.url}" target="_blank" style="color: var(--accent); text-decoration: none;">${it.url.slice(0, 60)}${it.url.length > 60 ? '...' : ''}</a></div>
-            <div style="color: var(--muted); font-size: 13px;">${it.summary ? it.summary.slice(0, 200) : '(无摘要)'}${it.summary && it.summary.length > 200 ? '...' : ''}</div>
+            <div style="margin: 4px 0;"><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener" style="color: var(--accent); text-decoration: none;">${escapeHtml(it.url.slice(0, 60))}${it.url.length > 60 ? '...' : ''}</a></div>
+            <div style="color: var(--muted); font-size: 13px;">${escapeHtml(it.summary ? it.summary.slice(0, 200) : '(无摘要)')}${it.summary && it.summary.length > 200 ? '...' : ''}</div>
           </div>
         `).join("");
     document.getElementById("history-section").innerHTML = html;
     document.getElementById("history-section").scrollIntoView({behavior: "smooth"});
   } catch (e) {
-    document.getElementById("history-section").innerHTML = "<p style='color: var(--error);'>加载失败: " + e.message + "</p>";
+    document.getElementById("history-section").innerHTML = "<p style='color: var(--error);'>加载失败: " + escapeHtml(e.message) + "</p>";
+  }
+}
+
+async function loadJobs() {
+  const section = document.getElementById('jobs-section');
+  section.style.display = 'block';
+  try {
+    const response = await fetch('/jobs?limit=10');
+    if (!response.ok) throw new Error(response.statusText);
+    const jobs = await response.json();
+    section.innerHTML = '<h3>最近任务</h3>' + (jobs.length ? jobs.map(job => `
+      <div class="job-row">
+        <div><b>${escapeHtml(job.request.url || '未知任务')}</b><br>
+          <span style="color:var(--muted)">${escapeHtml(new Date(job.created_at).toLocaleString('zh-CN'))}</span>
+        </div>
+        <span class="badge ${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>
+      </div>`).join('') : '<p style="color:var(--muted)">暂无任务</p>');
+  } catch (e) {
+    section.innerHTML = '<div class="error">任务加载失败: ' + escapeHtml(e.message) + '</div>';
   }
 }
 </script>
 <script>
 function fmtTs(sec) { sec = Math.floor(sec); if (sec >= 3600) return Math.floor(sec/3600) + ':' + String(Math.floor(sec%3600/60)).padStart(2,'0') + ':' + String(sec%60).padStart(2,'0'); return Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0'); }
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 async function analyze() {
   const url = document.getElementById('url').value.trim(); if (!url) return;
   const btn = document.getElementById('btn'); const out = document.getElementById('output');
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 分析中...';
-  out.innerHTML = '<div class="result"><span class="spinner"></span> 正在提取转录并生成摘要...</div>';
+  out.innerHTML = '<div class="result"><span class="spinner"></span> 正在创建后台任务...</div>';
   try {
-    const r = await fetch('/analyze', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: url}) });
-    if (!r.ok) { const err = await r.json(); out.innerHTML = '<div class="result"><div class="error">' + (err.detail || r.statusText) + '</div></div>'; return; }
-    const d = await r.json();
-    if (d.error) { out.innerHTML = '<div class="result"><div class="error">' + d.error + '</div></div>'; return; }
-    renderResult(d);
-  } catch (e) { out.innerHTML = '<div class="result"><div class="error">' + e.message + '</div></div>'; }
+    const created = await fetch('/jobs', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url}) });
+    if (!created.ok) {
+      const err = await created.json();
+      throw new Error(err.detail || created.statusText);
+    }
+    const job = await created.json();
+    for (let attempt = 0; attempt < 300; attempt++) {
+      const response = await fetch(job.status_url);
+      if (!response.ok) throw new Error(response.statusText);
+      const current = await response.json();
+      out.innerHTML = `<div class="result"><span class="spinner"></span> 任务 <code>${escapeHtml(job.id.slice(0, 8))}</code>：${escapeHtml(current.status)}</div>`;
+      if (current.status === 'succeeded') { renderResult(current.result); loadJobs(); return; }
+      if (current.status === 'failed' || current.status === 'cancelled') throw new Error(current.error || `任务${current.status}`);
+      await delay(1000);
+    }
+    throw new Error('任务等待超时，可在任务中心稍后查看');
+  } catch (e) { out.innerHTML = '<div class="result"><div class="error">' + escapeHtml(e.message) + '</div></div>'; }
   finally { btn.disabled = false; btn.textContent = '分析'; }
 }
 function renderResult(d) {
-  const chapters = (d.chapters || []).map(c => '<div class="chapter"><div class="ts">[' + fmtTs(c.start_seconds) + ']</div><h4>' + c.title + '</h4><div>' + c.summary + '</div></div>').join('');
-  const keypoints = (d.key_points || []).map(k => '<div class="keypoint"><span class="ts">[' + fmtTs(k.timestamp) + ']</span> ' + k.text + ' ' + '⭐'.repeat(k.importance || 0) + '</div>').join('');
-  const topics = (d.topics || []).map(t => '#' + t).join(' ');
-  document.getElementById('output').innerHTML = '<div class="result"><h2>' + d.title + '</h2><div class="meta"><div class="meta-item"><div class="label">平台</div><div class="value">' + d.platform + '</div></div><div class="meta-item"><div class="label">作者</div><div class="value">' + (d.author || '-') + '</div></div><div class="meta-item"><div class="label">时长</div><div class="value">' + fmtTs(d.duration_seconds) + '</div></div><div class="meta-item"><div class="label">转录源</div><div class="value">' + d.transcript_source + '</div></div></div><div class="summary"><b>摘要</b><br>' + (d.overall_summary || '(无)') + '</div>' + (topics ? '<p><b>主题</b>: ' + topics + '</p>' : '') + (chapters ? '<h3>章节</h3>' + chapters : '') + (keypoints ? '<h3>关键要点</h3>' + keypoints : '') + '<details><summary>原始 Markdown</summary><pre>' + (d.markdown || '').replace(/</g, '&lt;') + '</pre></details></div>';
+  const chapters = (d.chapters || []).map(c => '<div class="chapter"><div class="ts">[' + fmtTs(c.start_seconds) + ']</div><h4>' + escapeHtml(c.title) + '</h4><div>' + escapeHtml(c.summary) + '</div></div>').join('');
+  const keypoints = (d.key_points || []).map(k => '<div class="keypoint"><span class="ts">[' + fmtTs(k.timestamp) + ']</span> ' + escapeHtml(k.text) + ' ' + '⭐'.repeat(k.importance || 0) + '</div>').join('');
+  const topics = (d.topics || []).map(t => '#' + escapeHtml(t)).join(' ');
+  document.getElementById('output').innerHTML = '<div class="result"><h2>' + escapeHtml(d.title) + '</h2><div class="meta"><div class="meta-item"><div class="label">平台</div><div class="value">' + escapeHtml(d.platform) + '</div></div><div class="meta-item"><div class="label">作者</div><div class="value">' + escapeHtml(d.author || '-') + '</div></div><div class="meta-item"><div class="label">时长</div><div class="value">' + fmtTs(d.duration_seconds) + '</div></div><div class="meta-item"><div class="label">转录源</div><div class="value">' + escapeHtml(d.transcript_source) + '</div></div></div><div class="summary"><b>摘要</b><br>' + escapeHtml(d.overall_summary || '(无)') + '</div>' + (topics ? '<p><b>主题</b>: ' + topics + '</p>' : '') + (chapters ? '<h3>章节</h3>' + chapters : '') + (keypoints ? '<h3>关键要点</h3>' + keypoints : '') + '<details><summary>原始 Markdown</summary><pre>' + escapeHtml(d.markdown || '') + '</pre></details></div>';
 }
 document.getElementById('url').addEventListener('keypress', e => { if (e.key === 'Enter') analyze(); });
 </script>

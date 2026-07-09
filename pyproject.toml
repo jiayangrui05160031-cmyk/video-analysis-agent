@@ -18,6 +18,11 @@ dependencies = [
     "faster-whisper>=1.0.0",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
 [project.scripts]
 video-agent = "src.cli:main"
 
@@ -31,3 +36,6 @@ packages = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "integration: exercises real public video platforms (opt in with --run-integration)",
+]

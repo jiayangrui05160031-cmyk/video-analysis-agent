@@ -7,6 +7,9 @@ sys.path.insert(0, str(P(__file__).parent.parent))
 from src.extractors.youtube import YouTubeExtractor
 from src.extractors.bilibili import BilibiliExtractor
 from src.agent.orchestrator import VideoAnalysisAgent
+import pytest
+
+pytestmark = pytest.mark.integration
 
 
 def test_youtube_real():

@@ -93,10 +93,18 @@ platforms      URL
 doctor         # 环境 + LLM + 网络探测
 ```
 
-## 7 个 Web 端点
+## Web API 与异步任务
+
+耗时分析推荐走异步任务 API：创建任务立即返回 `202 Accepted`，前端轮询状态，
+不会让单个 HTTP 请求长时间占用连接。原有 `POST /analyze` 同步接口继续保留，
+便于脚本兼容。
 
 ```
-POST /analyze     {url}            → 完整 analysis + markdown
+POST /jobs        {url, raw_only?}  → 202 + task id + status URL
+GET  /jobs/{id}                    → queued/running/succeeded/failed/cancelled
+GET  /jobs?status=succeeded        → 最近任务（支持状态过滤）
+DELETE /jobs/{id}                  → 取消尚未开始的任务
+POST /analyze     {url}            → 同步 analysis + markdown（兼容接口）
 POST /aggregate   {urls: [...]}   → 综述 markdown
 POST /ask         {url, question} → 追问回答
 POST /platforms   {url}            → 检测平台 (youtube/bilibili/douyin/未识别)
@@ -105,6 +113,39 @@ GET  /transcript/{id}.{srt|vtt|json}  → 下载字幕
 GET  /history                       → SQLite 历史
 GET  /docs / /                      → Swagger UI / HTML UI
 ```
+
+异步调用示例：
+
+```bash
+curl -i -X POST http://localhost:8000/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}'
+
+curl http://localhost:8000/jobs/<task-id>
+```
+
+任务由有界线程池执行，结果与错误采用统一快照结构；队列达到容量上限时返回
+`429`，运行中的任务为避免破坏底层提取器不会强制中断。当前实现定位为单进程
+作品集/轻量部署；多实例生产部署可保持 API 契约不变，将 `JobManager` 替换为
+Redis + Celery/RQ。
+
+### 离线测试
+
+默认测试不访问视频平台、也不需要 API key：
+
+```bash
+uv sync
+uv run pytest -q
+```
+
+真实平台集成测试必须显式选择：
+
+```bash
+uv run pytest -q --run-integration
+```
+
+GitHub Actions 执行完整离线测试套件，因此不会因外部平台限流或网络波动产生
+随机失败。
 
 ---
 
@@ -154,12 +195,13 @@ src/
 │   └── translator.py           # 字幕翻译 + 双语合并
 ├── aggregator.py               # 跨视频聚合
 ├── storage.py                  # SQLite 缓存 + 历史
+├── jobs.py                     # 有界异步任务队列 + 生命周期管理
 ├── models/
 │   └── video.py                # Pydantic 数据模型
 ├── cli.py                      # click CLI (11 命令)
-└── web.py                      # FastAPI (6 端点) + static/index.html
+└── web.py                      # FastAPI 同步/异步 API + static/index.html
 
-tests/    smoke + mock + integration
+tests/    smoke + mock + 异步 API + 可选 integration
 examples/ batch + feed 示例
 data/     演示输出
 ```
@@ -200,7 +242,8 @@ data/     演示输出
 ## Roadmap
 
 - [ ] B 站 UP 主主页批量 (需要登录 cookies)
-- [ ] WebSocket 流式输出
+- [x] Web 异步任务生命周期与结果查询
+- [ ] WebSocket 流式进度
 - [ ] 浏览器扩展 (右键总结)
 - [ ] 视频字幕下载代理
 
