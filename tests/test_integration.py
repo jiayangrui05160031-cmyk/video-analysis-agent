@@ -18,7 +18,6 @@ def test_youtube_real():
     assert r.meta.duration > 100, f"时长异常: {r.meta.duration}"
     print(f"✓ YouTube Rick Astley: {len(r.segments)} 段, {r.meta.duration}s, "
           f"title={r.meta.title!r}, src={r.transcript_source}")
-    return r
 
 
 def test_bilibili_real():

@@ -54,7 +54,7 @@ OPENAI_MODEL=MiniMax-M3
 
 > 💡 本项目用 OpenAI Python SDK,**任何兼容 OpenAI Chat Completions API 的服务都能用** (OpenAI / DeepSeek / 通义 / MiniMax / 自部署 vLLM / 等)。
 >
-> 💡 没填 key 也能跑 (走 mock 兜底, 摘要用结构化模板生成, **内容是假的**)。
+> 💡 没填 key 也能跑通 mock 链路，适合验证安装、路由与输出格式；mock 摘要不代表真实视频内容，正式分析请配置有效 API key。
 
 ### Step 3: 跑起来
 

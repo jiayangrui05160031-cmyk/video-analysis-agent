@@ -9,9 +9,19 @@ from src.extractors.bilibili import BilibiliExtractor
 from src.extractors.douyin import DouyinExtractor
 from src.extractors.dispatcher import Dispatcher
 from src.transcriber.local_whisper import MockTranscriber
-from src.llm.client import LLMClient
+from src.llm.client import LLMClient, LLMConfig
 from src.llm.summarizer import Summarizer
 from src.models.video import ExtractionResult, TranscriptSegment, VideoMeta, AnalysisResult, Chapter, KeyPoint
+
+
+def make_mock_llm():
+    """Return an offline client regardless of configured API credentials."""
+    return LLMClient(LLMConfig(
+        api_key="mock",
+        base_url="http://localhost:0",
+        model="mock-template",
+        provider="mock",
+    ))
 
 
 def test_youtube_url_parsing():
@@ -64,7 +74,7 @@ def test_dispatcher_routing():
 
 def test_llm_mock():
     """没 key 时也能跑通 pipeline"""
-    llm = LLMClient()  # mock 兜底
+    llm = make_mock_llm()
     out = llm.chat("video-summary-system", "test transcript", temperature=0.3)
     assert "[mock]" in out or "summary" in out.lower()
     print("✓ LLM mock 兜底")
@@ -72,7 +82,7 @@ def test_llm_mock():
 
 def test_summarizer_mock():
     """用 mock LLM + 假转录跑通 Summarizer"""
-    llm = LLMClient()
+    llm = make_mock_llm()
     summ = Summarizer(llm=llm)
     segments = [
         TranscriptSegment(text="今天讲讲 Python 异步编程", start=0, duration=5),
@@ -106,7 +116,7 @@ def test_analysis_markdown():
 
 
 def test_answer_question_timestamp():
-    llm = LLMClient()
+    llm = make_mock_llm()
     summ = Summarizer(llm=llm)
     segments = [
         TranscriptSegment(text="第一段:介绍背景", start=0, duration=30),

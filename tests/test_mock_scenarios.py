@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.llm.client import LLMClient
+from src.llm.client import LLMClient, LLMConfig
 from src.llm.summarizer import Summarizer
 from src.models.video import ExtractionResult, TranscriptSegment, VideoMeta
 
@@ -18,9 +18,19 @@ def make_extraction(text_segments, title="测试视频", platform="mock", source
     )
 
 
+def make_mock_llm():
+    """Return an offline client regardless of the developer's shell environment."""
+    return LLMClient(LLMConfig(
+        api_key="mock",
+        base_url="http://localhost:0",
+        model="mock-template",
+        provider="mock",
+    ))
+
+
 def test_short_transcript():
     ext = make_extraction(["简短介绍", "三个核心点", "总结"])
-    s = Summarizer(llm=LLMClient())
+    s = Summarizer(llm=make_mock_llm())
     result = s.summarize(ext)
     assert result.overall_summary
     print(f"✓ 短转录: {result.overall_summary[:50]}")
@@ -29,7 +39,7 @@ def test_short_transcript():
 def test_long_transcript_truncation():
     long_text = ["这是一段很长的转录内容, " * 50] * 200
     ext = make_extraction(long_text, title="长视频")
-    s = Summarizer(llm=LLMClient())
+    s = Summarizer(llm=make_mock_llm())
     result = s.summarize(ext)
     assert result.overall_summary
     print(f"✓ 长转录 (200段截断): {result.overall_summary[:50]}")
@@ -42,7 +52,7 @@ def test_english_transcript():
         "asyncio is the standard library",
         "Lets write a simple example",
     ], title="English Video", platform="youtube", source="subtitle")
-    s = Summarizer(llm=LLMClient())
+    s = Summarizer(llm=make_mock_llm())
     result = s.summarize(ext)
     assert result.overall_summary
     print(f"✓ 英文转录: {result.overall_summary[:50]}")
@@ -55,7 +65,7 @@ def test_ask_by_timestamp():
         "第三段:核心实现细节",
         "第四段:性能测试结果",
     ])
-    s = Summarizer(llm=LLMClient())
+    s = Summarizer(llm=make_mock_llm())
     answer = s.answer_question(ext, "3分30秒讲了什么?")
     assert answer
     print(f"✓ 追问时间戳: {answer[:60]}")
@@ -68,7 +78,7 @@ def test_ask_by_keyword():
         "Angular 也提到了",
         "最后是 Svelte 的性能优势",
     ])
-    s = Summarizer(llm=LLMClient())
+    s = Summarizer(llm=make_mock_llm())
     answer = s.answer_question(ext, "Vue 是什么?")
     assert answer
     print(f"✓ 追问关键词: {answer[:60]}")
@@ -76,7 +86,7 @@ def test_ask_by_keyword():
 
 def test_ask_no_match():
     ext = make_extraction(["仅一个无关段"])
-    s = Summarizer(llm=LLMClient())
+    s = Summarizer(llm=make_mock_llm())
     answer = s.answer_question(ext, "完全不相关的内容XYZ123")
     assert answer
     print(f"✓ 追问无匹配: {answer[:60]}")
