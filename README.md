@@ -1,5 +1,7 @@
 # video-analysis-agent
 
+<p align="right"><strong>中文</strong> | <a href="README_EN.md">English</a></p>
+
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![GitHub Actions](.github/workflows/test.yml/badge.svg)](.github/workflows/test.yml)
